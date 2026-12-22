@@ -44,12 +44,13 @@ jobs:
         run: |
           $py = (Get-Command python).Source
           $root = Split-Path $py
-          New-Item -ItemType Directory -Force -Path python-runtime\Lib\site-packages | Out-Null
+          New-Item -ItemType Directory -Force -Path python-runtime | Out-Null
           Get-ChildItem $root -File | Where-Object { $_.Name -match '^(python|vcruntime)' } | Copy-Item -Destination python-runtime -Force
           Copy-Item (Join-Path $root 'DLLs') python-runtime\DLLs -Recurse -Force
           Copy-Item (Join-Path $root 'Lib') python-runtime\Lib -Recurse -Force
           Copy-Item (Join-Path $root 'libs') python-runtime\libs -Recurse -Force
           Copy-Item (Join-Path $root 'tcl') python-runtime\tcl -Recurse -Force
+          New-Item -ItemType Directory -Force -Path python-runtime\Lib\site-packages | Out-Null
           python -m pip install --disable-pip-version-check --no-input --upgrade --target python-runtime\Lib\site-packages `
             "faster-whisper==1.2.1" "av==19.0.2" "ctranslate2==4.9.3" `
             "huggingface-hub==2.8.0" "tokenizers==0.23.3" "onnxruntime==1.32.0" `
