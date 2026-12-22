@@ -1,0 +1,93 @@
+﻿name: Build Windows Portable
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.16"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download bundled tools (ffmpeg/ffprobe/yt-dlp)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path tools | Out-Null
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg.zip"
+          Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg-extract" -Force
+          $ff = Get-ChildItem -Recurse ffmpeg-extract -Filter ffmpeg.exe | Select-Object -First 1
+          $fp = Get-ChildItem -Recurse ffmpeg-extract -Filter ffprobe.exe | Select-Object -First 1
+          Copy-Item $ff.FullName tools/ffmpeg.exe -Force
+          Copy-Item $fp.FullName tools/ffprobe.exe -Force
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "tools/yt-dlp.exe"
+
+      - name: Build embedded Python runtime
+        shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          $root = Split-Path $py
+          New-Item -ItemType Directory -Force -Path python-runtime\Lib\site-packages | Out-Null
+          Get-ChildItem $root -File | Where-Object { $_.Name -match '^(python|vcruntime)' } | Copy-Item -Destination python-runtime -Force
+          Copy-Item (Join-Path $root 'DLLs') python-runtime\DLLs -Recurse -Force
+          Copy-Item (Join-Path $root 'Lib') python-runtime\Lib -Recurse -Force
+          Copy-Item (Join-Path $root 'libs') python-runtime\libs -Recurse -Force
+          Copy-Item (Join-Path $root 'tcl') python-runtime\tcl -Recurse -Force
+          python -m pip install --disable-pip-version-check --no-input --upgrade --target python-runtime\Lib\site-packages `
+            "faster-whisper==1.2.1" "av==19.0.2" "ctranslate2==4.9.3" `
+            "huggingface-hub==2.8.0" "tokenizers==0.23.3" "onnxruntime==1.32.0" `
+            "opencv-python-headless==5.1.0.95" `
+            "numpy==2.5.5" "tqdm" "packaging" "pyyaml" "filelock" "fsspec" "requests"
+
+      - name: Download bundled Whisper model (offline transcription)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path models\whisper-small | Out-Null
+          .\python-runtime\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-small', local_dir='models/whisper-small', allow_patterns=['config.json','model.bin','tokenizer.json','vocabulary.txt'])"
+
+      - name: Verify embedded Python
+        shell: pwsh
+        run: |
+          .\python-runtime\python.exe -c "import faster_whisper, av, ctranslate2; print('embedded python ok')"
+
+      - name: Build renderer
+        run: npm run build
+
+      - name: Package portable exe
+        run: npx electron-builder --win portable --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Upload portable exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kesit-Portable-Windows-v0.8.2
+          path: |
+            release/*.exe
+            dist/*.exe
+
+      - name: Create GitHub Release (tag only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.exe
+            dist/*.exe
+          generate_release_notes: true

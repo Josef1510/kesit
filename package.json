@@ -1,0 +1,109 @@
+{
+  "name": "kesit",
+  "productName": "Kesit",
+  "version": "0.8.2",
+  "private": true,
+  "description": "Yerel, ücretsiz ve sınırsız video klip üretici",
+  "author": "Josef1510",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on http://127.0.0.1:5173 && cross-env KESIT_DEV=1 electron .\"",
+    "build": "vite build",
+    "start": "npm run build && electron .",
+    "pack": "npm run build && electron-builder --win portable --x64 --publish never",
+    "build:demo": "node scripts/build-demo.js",
+    "test:clips": "node scripts/test-highlights.js"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.1",
+    "concurrently": "^9.0.1",
+    "cross-env": "^7.0.3",
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8",
+    "vite": "^5.4.8",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.kesit.app",
+    "productName": "Kesit",
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "!dist/win-unpacked/**",
+      "!dist/*.exe",
+      "!dist/builder-debug.yml",
+      "electron/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "THIRD_PARTY_NOTICES.md",
+        "to": "licenses/THIRD_PARTY_NOTICES.md"
+      },
+      {
+        "from": "python",
+        "to": "python"
+      },
+      {
+        "from": "tools",
+        "to": "tools",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "public/samples",
+        "to": "samples",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "public/demo-project",
+        "to": "demo-project",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "python-runtime",
+        "to": "python-runtime",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "models",
+        "to": "models",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "Kesit-Portable-${version}.exe",
+      "requestExecutionLevel": "user"
+    }
+  },
+  "allowScripts": {
+    "electron@33.4.11": true,
+    "esbuild@0.21.5": true
+  }
+}

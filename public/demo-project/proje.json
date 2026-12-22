@@ -1,0 +1,503 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-20T12:00:00.000Z",
+  "source": {
+    "name": "Kesit Demo — Profesyonel Dikey Kaynak",
+    "path": "__DEMO_SOURCE__",
+    "duration": 24
+  },
+  "settings": {
+    "aspect": "9:16",
+    "resolution": "1080p",
+    "captions": true,
+    "captionStyle": "karaoke",
+    "coverTitle": true
+  },
+  "transcript": {
+    "language": "tr",
+    "segments": [
+      {
+        "id": 0,
+        "start": 1.05,
+        "end": 4.7,
+        "text": "Uzun videodaki en iyi anı bulmak zor değil",
+        "words": [
+          {
+            "word": "Uzun",
+            "start": 1.05,
+            "end": 1.47
+          },
+          {
+            "word": "videodaki",
+            "start": 1.506,
+            "end": 1.926
+          },
+          {
+            "word": "en",
+            "start": 1.963,
+            "end": 2.382
+          },
+          {
+            "word": "iyi",
+            "start": 2.419,
+            "end": 2.839
+          },
+          {
+            "word": "anı",
+            "start": 2.875,
+            "end": 3.295
+          },
+          {
+            "word": "bulmak",
+            "start": 3.331,
+            "end": 3.751
+          },
+          {
+            "word": "zor",
+            "start": 3.788,
+            "end": 4.207
+          },
+          {
+            "word": "değil",
+            "start": 4.244,
+            "end": 4.664
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "start": 4.8,
+        "end": 8.8,
+        "text": "Kesit konuşmayı dinler, güçlü anı settle alır",
+        "words": [
+          {
+            "word": "Kesit",
+            "start": 4.8,
+            "end": 5.326
+          },
+          {
+            "word": "konuşmayı",
+            "start": 5.371,
+            "end": 5.897
+          },
+          {
+            "word": "dinler,",
+            "start": 5.943,
+            "end": 6.469
+          },
+          {
+            "word": "güçlü",
+            "start": 6.514,
+            "end": 7.04
+          },
+          {
+            "word": "anı",
+            "start": 7.086,
+            "end": 7.611
+          },
+          {
+            "word": "settle",
+            "start": 7.657,
+            "end": 8.183
+          },
+          {
+            "word": "alır",
+            "start": 8.229,
+            "end": 8.754
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "start": 10.05,
+        "end": 13.6,
+        "text": "Başlık, altyazı ve kapak hazır gelir",
+        "words": [
+          {
+            "word": "Başlık,",
+            "start": 10.05,
+            "end": 10.594
+          },
+          {
+            "word": "altyazı",
+            "start": 10.642,
+            "end": 11.186
+          },
+          {
+            "word": "ve",
+            "start": 11.233,
+            "end": 11.778
+          },
+          {
+            "word": "kapak",
+            "start": 11.825,
+            "end": 12.369
+          },
+          {
+            "word": "hazır",
+            "start": 12.417,
+            "end": 12.961
+          },
+          {
+            "word": "gelir",
+            "start": 13.008,
+            "end": 13.553
+          }
+        ]
+      },
+      {
+        "id": 3,
+        "start": 13.7,
+        "end": 16.9,
+        "text": "Tek tıkla düzenle, yeniden render et ve paylaş",
+        "words": [
+          {
+            "word": "Tek",
+            "start": 13.7,
+            "end": 14.068
+          },
+          {
+            "word": "tıkla",
+            "start": 14.1,
+            "end": 14.468
+          },
+          {
+            "word": "düzenle,",
+            "start": 14.5,
+            "end": 14.868
+          },
+          {
+            "word": "yeniden",
+            "start": 14.9,
+            "end": 15.268
+          },
+          {
+            "word": "render",
+            "start": 15.3,
+            "end": 15.668
+          },
+          {
+            "word": "et",
+            "start": 15.7,
+            "end": 16.068
+          },
+          {
+            "word": "ve",
+            "start": 16.1,
+            "end": 16.468
+          },
+          {
+            "word": "paylaş",
+            "start": 16.5,
+            "end": 16.868
+          }
+        ]
+      }
+    ]
+  },
+  "agents": [],
+  "clips": [
+    {
+      "index": 1,
+      "start": 1,
+      "end": 9,
+      "duration": 8,
+      "score": 9.2,
+      "agentScores": {
+        "hook": 9,
+        "flow": 8,
+        "value": 9,
+        "emotion": 8,
+        "clarity": 9
+      },
+      "title": "En iyi anı saniyeler içinde yakala",
+      "description": "En iyi anı saniyeler içinde yakala. Kesit altyazıyı kelime kelime zamanlar, kapak metnini ve paylaşım metnini otomatik hazırlar. Yerel işlem, ücretsiz ve sınırsız.",
+      "hashtags": [
+        "#kesit",
+        "#shorts",
+        "#reels",
+        "#tiktok",
+        "#yerelyazilim"
+      ],
+      "altTitles": [
+        "En iyi anı saniyeler içinde yakala — kısa video",
+        "En iyi anı saniyeler içinde yakala | Kesit"
+      ],
+      "reasons": [
+        "Güçlü açılış",
+        "Net mesaj",
+        "Kısa ve akıcı"
+      ],
+      "words": [
+        {
+          "word": "Uzun",
+          "start": 1.05,
+          "end": 1.47
+        },
+        {
+          "word": "videodaki",
+          "start": 1.506,
+          "end": 1.926
+        },
+        {
+          "word": "en",
+          "start": 1.963,
+          "end": 2.382
+        },
+        {
+          "word": "iyi",
+          "start": 2.419,
+          "end": 2.839
+        },
+        {
+          "word": "anı",
+          "start": 2.875,
+          "end": 3.295
+        },
+        {
+          "word": "bulmak",
+          "start": 3.331,
+          "end": 3.751
+        },
+        {
+          "word": "zor",
+          "start": 3.788,
+          "end": 4.207
+        },
+        {
+          "word": "değil",
+          "start": 4.244,
+          "end": 4.664
+        },
+        {
+          "word": "Kesit",
+          "start": 4.8,
+          "end": 5.326
+        },
+        {
+          "word": "konuşmayı",
+          "start": 5.371,
+          "end": 5.897
+        },
+        {
+          "word": "dinler,",
+          "start": 5.943,
+          "end": 6.469
+        },
+        {
+          "word": "güçlü",
+          "start": 6.514,
+          "end": 7.04
+        },
+        {
+          "word": "anı",
+          "start": 7.086,
+          "end": 7.611
+        },
+        {
+          "word": "settle",
+          "start": 7.657,
+          "end": 8.183
+        },
+        {
+          "word": "alır",
+          "start": 8.229,
+          "end": 8.754
+        }
+      ],
+      "sentences": [
+        {
+          "text": "Uzun videodaki en iyi anı bulmak zor değil",
+          "start": 1.05,
+          "end": 4.7,
+          "index": 0
+        },
+        {
+          "text": "Kesit konuşmayı dinler, güçlü anı settle alır",
+          "start": 4.8,
+          "end": 8.8,
+          "index": 1
+        }
+      ],
+      "captions": true,
+      "captionTiming": 0,
+      "coverTime": 1.2,
+      "speed": 1,
+      "file": "klip-01.mp4",
+      "srt": "klip-01.srt",
+      "sizeBytes": 2917938
+    },
+    {
+      "index": 2,
+      "start": 10,
+      "end": 17,
+      "duration": 7,
+      "score": 8.7,
+      "agentScores": {
+        "hook": 8,
+        "flow": 9,
+        "value": 8,
+        "emotion": 8,
+        "clarity": 9
+      },
+      "title": "Başlık ve hashtag’ler otomatik hazır",
+      "description": "Başlık ve hashtag’ler otomatik hazır. Kesit altyazıyı kelime kelime zamanlar, kapak metnini ve paylaşım metnini otomatik hazırlar. Yerel işlem, ücretsiz ve sınırsız.",
+      "hashtags": [
+        "#kesit",
+        "#shorts",
+        "#reels",
+        "#tiktok",
+        "#yerelyazilim"
+      ],
+      "altTitles": [
+        "Başlık ve hashtag’ler otomatik hazır — kısa video",
+        "Başlık ve hashtag’ler otomatik hazır | Kesit"
+      ],
+      "reasons": [
+        "Paylaşım değeri yüksek",
+        "Düzenlemeye uygun",
+        "Temiz kapanış"
+      ],
+      "words": [
+        {
+          "word": "Başlık,",
+          "start": 10.05,
+          "end": 10.594
+        },
+        {
+          "word": "altyazı",
+          "start": 10.642,
+          "end": 11.186
+        },
+        {
+          "word": "ve",
+          "start": 11.233,
+          "end": 11.778
+        },
+        {
+          "word": "kapak",
+          "start": 11.825,
+          "end": 12.369
+        },
+        {
+          "word": "hazır",
+          "start": 12.417,
+          "end": 12.961
+        },
+        {
+          "word": "gelir",
+          "start": 13.008,
+          "end": 13.553
+        },
+        {
+          "word": "Tek",
+          "start": 13.7,
+          "end": 14.068
+        },
+        {
+          "word": "tıkla",
+          "start": 14.1,
+          "end": 14.468
+        },
+        {
+          "word": "düzenle,",
+          "start": 14.5,
+          "end": 14.868
+        },
+        {
+          "word": "yeniden",
+          "start": 14.9,
+          "end": 15.268
+        },
+        {
+          "word": "render",
+          "start": 15.3,
+          "end": 15.668
+        },
+        {
+          "word": "et",
+          "start": 15.7,
+          "end": 16.068
+        },
+        {
+          "word": "ve",
+          "start": 16.1,
+          "end": 16.468
+        },
+        {
+          "word": "paylaş",
+          "start": 16.5,
+          "end": 16.868
+        }
+      ],
+      "sentences": [
+        {
+          "text": "Başlık, altyazı ve kapak hazır gelir",
+          "start": 10.05,
+          "end": 13.6,
+          "index": 2
+        },
+        {
+          "text": "Tek tıkla düzenle, yeniden render et ve paylaş",
+          "start": 13.7,
+          "end": 16.9,
+          "index": 3
+        }
+      ],
+      "captions": true,
+      "captionTiming": 0,
+      "coverTime": 1.2,
+      "speed": 1,
+      "file": "klip-02.mp4",
+      "srt": "klip-02.srt",
+      "sizeBytes": 2833620
+    }
+  ],
+  "analysis": {
+    "sceneCuts": 5,
+    "scenes": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 4,
+        "duration": 4
+      },
+      {
+        "index": 1,
+        "start": 4,
+        "end": 8,
+        "duration": 4
+      },
+      {
+        "index": 2,
+        "start": 8,
+        "end": 12,
+        "duration": 4
+      },
+      {
+        "index": 3,
+        "start": 12,
+        "end": 16,
+        "duration": 4
+      },
+      {
+        "index": 4,
+        "start": 16,
+        "end": 20,
+        "duration": 4
+      },
+      {
+        "index": 5,
+        "start": 20,
+        "end": 24,
+        "duration": 4
+      }
+    ],
+    "silences": 0,
+    "speechWindows": 0,
+    "enabled": {
+      "scenes": true,
+      "silence": false
+    }
+  }
+}

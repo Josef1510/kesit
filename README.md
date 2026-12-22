@@ -1,0 +1,204 @@
+# Kesit
+
+Uzun videolardan dikey, altyazılı short'lar çıkaran **yerel**, **ücretsiz** ve **sınırsız** masaüstü uygulaması.
+
+Bağlantı yapıştır ya da dosya bırak; Kesit en iyi anları bulur, dikey kadraja alır,
+Türkçe altyazıyı videoya gömer ve klipleri bilgisayarına kaydeder.
+
+- Türkçe arayüz, yedi sayfalık akış: **Ana sayfa → Klip ayarları → Sonuçlar**, artı **Projeler**, **Canlı izleme**, **Rehber**, **Ayarlar**
+- Video bağlantısı (YouTube, Twitch, Kick, X, TikTok, Instagram, Facebook, Vimeo, 1000+ site) veya yerel dosya
+- **Canlı yayın desteği:** YouTube, Twitch, Kick, TikTok, Instagram, Facebook, X, Trovo, Nimo, Bigo, Rumble, DLive, Chzzk, SOOP ve yt-dlp'nin desteklediği tüm platformlar; yayının anlık 1–10 dakikasını kaydedip aynı ajanlarla kliplere böler
+- **Tarayıcı çerezleri:** TikTok, Instagram, Facebook gibi giriş isteyen yayınlar için Chrome/Edge/Firefox oturumunu kullanma
+- Yerel Türkçe transkripsiyon (faster-whisper)
+- 9 yerel klip ajanı: hook, tempo, değer, merak, duygu, hikaye, tutma, yapı, netlik
+- Her klip için otomatik **başlık, açıklama ve hashtag**; tek tıkla kopyala
+- **Profesyonel çıktı:** ses -14 LUFS'a eşitlenir, isteğe bağlı gürültü azaltma, hafif kamera hareketi ve ilk 3 saniyede klip başlığı
+- Her klip için **.srt altyazı dosyası**; Sonuçlar sayfasından tek tıkla açılır
+- Sonuç kartlarında **“neden seçildi”** gerekçeleri (hook, merak, duygu, bilgi…) ve alternatif başlıklar
+- **Toplu kuyruk:** birden çok video/bağlantı aynı ayarlarla sırayla işlenir
+- **Şablonlar:** Podcast / Oyun / Spor / Röportaj / Hızlı deneme hazır ayarları, ayrıca kendi şablonunu kaydetme
+- **Donanım hızlandırma:** NVENC / Intel QSV / AMD AMF otomatik algılanır, çalışmazsa x264'ê düşer
+- **Transkript önbelleği:** aynı video, model ve dil için ses çıkarma/yazıya çevirme atlanır
+- **Yayın kiti:** her klip için TikTok / Shorts / Reels / genel metinler ve alternatif başlıklar yazılır
+- Önizlemede **güvenli alan göstergesi** (TikTok/Shorts/Reels arayüzünün kapladığı bölgeler)
+- **Kanal izleme:** eklediğin kanallar arka planda kontrol edilir; yayın başlayınca Kesit kayıt alıp klipleri otomatik hazırlar
+- **Sahne ve sessizlik analizi:** sahne kesintilerinin ortasında klip başlatılmaz; baş/sondaki sessiz boşluklar kırpılır
+- **Akıllı kapak:** sabit kare yerine klip içindeki en net kare kapak olarak seçilir
+- **Gelişmiş ilerleme:** aşama listesi, yüzde halkası, doğrusal çubuk, tahmini kalan süre ve kuyruk sırası
+- 20 altyazı stili, 9 konum, boyut/opaklık; kelime kelime karaoke efekti
+- 9:16 / 4:5 / 1:1 / 3:4 / 16:9 kadraj, yüz takibi
+- 5 görünüm tonu (sıcak, soğuk, mono, canlı, doğal) + film greni, sesi kısma
+- Sınırsız klip, sınırsız süre, filigran yok, abonelik yok
+- Klip kitaplığı: her proje `proje.json` ile saklanır, sonra yeniden açılır
+- **AI metadata ajanı (v0.7):** başlık/açıklama/hashtag'ler yalnızca konuşmadan değil, klibin **gerçek görüntüsünden** de üretilir. Üç katmanlı ve her zaman çalışır: kayıtlı AI hesabı (Gemini/OpenAI/OpenRouter/Groq) → yerel Ollama (örn. `qwen2.5vl:3b` + `qwen2.5:3b`) → **gömülü ajan** (OpenCV, sıfır kurulum).Taşınabilir sürümü indiren herkes hiçbir şey kurmadan üretim yapar; API anahtarı, ücret veya sınır zorunlu değil
+- **Hesaplar (v0.7):** AI servisleri, yayın hesapları (TikTok/YouTube/Instagram/Facebook), tarayıcı oturum profilleri ve yerel kullanıcı profilleri — hepsi yalnızca `%APPDATA%/Kesit/accounts.json` içinde; bulut/giriş yok
+- **Ücretsiz AI hesabı (opsiyonel):** Gemini veya Groq'un ücretsiz kotasını Hesaplar sayfasına ekleyebilirsin; anahtar yalnızca bu makinede saklanır, ajan önce bunları dener
+- **Tek klip düzenleyici (v0.7):** Sonuçlar sayfasındaki “Düzenle” ile klibi kırp, başlığı/alaltyazı zamanını değiştir ve yeniden render et
+- **Logo/filigran ve kapanış kartı (v0.7):** saydam PNG filigran, özel kapanış yazısı ve süresi
+- **Altyazı çevirisi (v0.7):** altyazılar seçilen dile yerel olarak çevrilir (argos/yerel sözlük)
+- **Konuşan giriş / sesli hook (v0.7):** Windows yerel TTS ile klibin ilk saniyelerine kısa giriş cümlesi
+- **Aktif konuşmacı kadrajı (v0.7):** yüz takibi + sohbet sinyaliyle konuşmacıya odaklanma ve bölünmüş ekran modu
+- **Sohbet sinyali (v0.7):** Twitch canlı sohbetindeki hareketlilik klip puanlamasına eklenir
+
+> Kesit bağımsız bir açık kaynak projedir. ClipShlip ile bağlı değildir;
+hiçbir kodu, görseli veya markası kullanılmamıştır. Akış ve özellik düzeni
+benzerdir, görsel tasarım tamamen özgündür.
+
+> YouTube, Twitch, Kick, TikTok, Instagram, Facebook, X, Trovo ve katalogdaki
+> diğer adlar ilgili sahiplerinin ticari markalarıdır. Kesit bu platformlarla
+> bağlı değildir; logolar tanımlama amaçlı özgün geometrik temsillerdir.
+
+## Yeni (v0.8.2) — platform logoları, 1000+ site ve temalı başlık
+
+- Ana sayfada **canlı önizleme** en üstte durur; kaynak seçilmeden önce profesyonel demo klip oynar, dosya seçince senin videon gösterilir. Örnek projeye tek tıkla açılır.
+- **Canlı & video:** YouTube, Twitch, Kick, TikTok, Instagram, Facebook, X ve Trovo logoları tek tıkla bağlantı alanını doldurur.
+- **1000+ site kataloğu:** 1.638 yerel alan adı, kategori filtreleri ve arama ile açılır; logolar çevrimdışı üretilir, API/görsel indirilmez.
+- **Temalı pencere başlığı:** Windows'un beyaz başlık çubuğu kaldırıldı; üst Kesit/logo alanı koyu tema, gradyan ayraç ve native düğmelerle tek parça görünür.
+- Site seçildiğinde canlı yayın platformuysa (Twitch, Kick, Trovo vb.) otomatik **Canlı yayın** moduna geçilir.
+- **Örnek projeyi aç** düğmesiyle bu kliplerin sonuç ekranını doğrudan açabilir, Düzenle / Sil / Yeniden render akışını deneyebilirsin.
+- Demo dosyaları `public/samples/` ve `public/demo-project/` altında bulunur; portable pakete de eklenir. Lisans/atıf: `THIRD_PARTY_NOTICES.md`.
+- Demo proje artık kullanıcı veri klasörüne kopyalanır; sahne klibi ve manuel düzenleme paket klasörüne yazmaya çalışmaz.
+- **Sürükle-bırak + toplu video:** birden fazla dosyayı aynı anda bırak veya “Çoklu ekle” ile seç; aynı ayarlarla sırayla işlenir.
+- **Birleşik altyazı preset’leri:** Viral, röportaj, oyun/neon, karaoke, sinematik ve üstte güvenli görünümleri tek tıkla uygula; stil + konum + boyut + renk birlikte değişir.
+- **Sahnelerden klip:** Sonuçlar > **Sahnelerden klip** ile sahne kapaklarını gör, istemediklerini işaretini kaldır, kalanları tek klipte birleştir.
+- **Model seçici + ilk açılış sihirbazı:** Small pakete dahil; Medium / Large v3 Turbo / Large v3 isteğe bağlı indirilir. İlk açılışta dil, altyazı ve model seçimi yapılır.
+- **Güncelleme kontrolü:** Ayarlar > Güncelleme alanına `kullanici/repo` gir; yeni Release çıkarsa haber verir ve indirme bağlantısını açar. Otomatik indirme yapmaz.
+
+## Yeni (v0.7) — manuel düzenleme
+
+- Sonuç ekranından **Manuel klip**: kaynak videonun istediğin aralığını seçip yeni klip üretirsin.
+- Sonuç kartından **Sil**: beğenmediğin klibi kalıcı olarak kaldırır.
+- Düzenleyicide başlangıç/bitiş kırpma, kelime çıkarma, hız, altyazı zamanı/aç-kapat, kapak karesi, başlık/açıklama/hashtag, bul-değiştir ve Ctrl+Z geri al.
+
+
+---
+
+## Kurulum ve calistirma
+
+### Hazir uygulama (baska PC / tek tik - onerilen)
+
+- Etiket push edildiğinde **Actions > Build Windows Portable** çalışır ve EXE **Releases** sayfasına yüklenir (geçici olarak Actions > Artifacts'tan da indirilebilir).
+- Dosya **kurulumsuzdur**: indir, cift tikla, ac. **CMD penceresi acmaz**.
+- EXE imzalanmadığı için Windows SmartScreen uyarısı çıkabilir: **Daha fazla bilgi > Yine de çalıştır** ile açılabilir. Bu normaldir; uygulama açık kaynaklıdır ve internet izni istemez.
+- Portable pakete `ffmpeg/ffprobe/yt-dlp` gomulur.
+- Tamamen yerel calisir; hesap/API anahtari zorunlu degildir.
+
+**İnternetsiz çalışır (v0.8 ile tamamlandı):**
+- Yerel video seçme, render, altyazı gömme, kırpma/düzenleme, yayın kiti.
+- Gömülü **Python + faster-whisper + small Whisper modeli** sayesinde transkripsiyon da internetsiz çalışır.
+- Gömülü AI metadata ajanı (başlık/açıklama/hashtag) — internet/Ollama gerekmez.
+- Yerel profiller/hesap kayıtları/ayarlar, gerçek demo klipler ve örnek proje.
+
+**İnternet gerektiren tek durumlar:**
+- Video bağlantısı indirme / canlı yayın kaydı.
+- İsteğe bağlı dış AI hesapları (Gemini/Groq/OpenAI) veya Ollama görüntü modeli indirmesi.
+- İsteğe bağlı büyük Whisper modellerini indirme ve GitHub Releases güncelleme kontrolü.
+  Varsayılan `small` model, altyazı/görüntü analizi ve tüm düzenleme akışı internetsiz çalışır.
+
+Portable EXE; `ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe`, Python çalışma zamanı, Whisper modeli, demo videolar ve örnek proje ile birlikte gelir. Başka PC’ye kopyalayıp çift tıklamak yeterlidir.
+
+### Gelistirici modu (kaynak kod)
+
+```bat
+cd kesit
+npm install
+npm run dev
+```
+
+- CMD penceresi gormemek icin: **`Kesit.vbs`** (onerilen). `Kesit-Baslat.cmd` da calisir.
+- Tasinarabilir exe uretmek icin: `npm run pack` (`tools/` icine `ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe` koy).
+
+## Proje yapısı
+
+```
+kesit/
+├─ electron/
+│  ├─ main.js            # pencere, IPC, ayarlar, kitaplık, dışa aktarma
+│  ├─ preload.js         # güvenli renderer API'si
+│  ├─ cli.js             # arayüzsüz çalıştırıcı
+│  └─ lib/
+│     ├─ pipeline.js     # iş hattı ve olaylar
+│     ├─ media.js        # ffprobe / ffmpeg sarmalayıcıları
+│     ├─ highlights.js   # klip seçimi ve puanlama
+│     ├─ ass.js          # 20 altyazı stili, konum/boyut/opaklık
+│     └─ ytdlp.js        # yt-dlp kurulum, indirme ve canlı kayıt
+├─ python/               # transkripsiyon ve yüz betikleri, YuNet modeli
+└─ src/
+   ├─ App.jsx            # sayfa yönlendirme, durum, olaylar
+   ├─ pages/             # Home, ClipSettings, Progress, Results, Projects, Guide, SettingsPage
+   ├─ components/UI.jsx  # düğme, anahtar, telefon önizleme, modal
+   └─ styles.css         # özgün koyu stüdyo teması
+```
+
+---
+
+## Yol haritası
+
+- [x] Çekirdek hat: indirme, transkript, klip seçimi, dikey kadraj, altyazı, render
+- [x] Klip kitaplığı ve proje yeniden açma
+- [x] 20 altyazı stili, konum/boyut/opaklık, görünüm tonları
+- [x] yt-dlp ile bağlantıdan indirme ve otomatik kurulum
+- [x] 9 yerel klip ajanı + otomatik başlık, açıklama, hashtag
+- [x] Canlı yayından klip (YouTube Live, Twitch, Kick ve yt-dlp destekli tüm platformlar)
+- [x] Toplu kuyruk, şablonlar, donanım kodlayıcı, transkript önbelleği, yayın kiti, güvenli alan
+- [x] Kanal takibi ve canlı yayın otomasyonu (belirli kanalları izle, yayın başlayınca kliplere böl)
+- [x] Sohbet sinyali (Twitch canlı sohbetinden heyecanlı anları bulma)
+- [x] Aktif konuşmacıya göre kadraj ve iki kişilik bölünmüş ekran
+- [x] Sahne kesintisi algılama, sessizlik kırpma, kapak görseli üretimi, gelişmiş ilerleme çubuğu
+- [x] Tek klip düzenleyici (kırpma + yeniden render), logo/filigran, altyazı çevirisi
+- [x] Yerel AI metadata ajanı (görüntü + konuşma, Ollama, ücretsiz/sınırsız)
+- [x] Konuşan giriş (yerel Windows TTS)
+- [ ] Konuşmacı takibi (pyannote)
+- [ ] Gaming/Podcast yerleşimlerinde gerçek çoklu kamera düzeni
+- [x] Tek `.exe` portable paket (kurulum yok, CMD yok)
+- [x] GitHub Releases güncelleme kontrolü ve model seçici/sihirbaz
+- [ ] Sessiz arka planda otomatik güncelleme kurulumu
+
+---
+
+## Destek
+
+Kesit **açık kaynaklıdır ve satılmaz**. Tüm işlemler kendi bilgisayarında, ücretsiz ve sınırsız çalışır.
+Soru, öneri veya geri bildirim için:
+
+**Telegram / Instagram: [`josef_1510`](https://t.me/josef_1510)** · [Instagram](https://www.instagram.com/josef_1510)
+
+---
+
+## Lisans
+
+Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
+
+- FFmpeg — LGPL/GPL
+- faster-whisper — MIT
+- OpenCV — Apache-2.0
+- YuNet yüz modeli (OpenCV Zoo) — MIT
+- yt-dlp — Unlicense
+- Whisper modelleri — MIT
+- Electron, React, Vite — MIT
+
+## GitHub’a yayınlama (hazır)
+
+1. Tüm dosyaları commit et:
+   ```bat
+   git init
+   git add .
+   git commit -m "Kesit v0.8.2 - platform logolari, 1638 site, ornek videolar, temali baslik"
+   ```
+2. GitHub’da yeni bir **public repository** oluştur, remote ekle ve push et:
+   ```bat
+   git remote add origin https://github.com/<kullanici>/kesit.git
+   git branch -M main
+   git push -u origin main
+   ```
+3. Sürüm etiketi oluştur:
+   ```bat
+   git tag v0.8.2
+   git push origin v0.8.2
+   ```
+4. GitHub **Actions > Build Windows Portable** işi `v0.8.2` etiketiyle otomatik çalışır; `Kesit-Portable-0.8.2.exe` **Releases** sayfasına yüklenir.
+   Workflow, `python-runtime/` ve `models/` klasörlerini CI sırasında oluşturur; bu büyük dosyalar repoya eklenmez (`.gitignore`).
+   EXE; ffmpeg/ffprobe/yt-dlp, gömülü Python, Whisper modeli, demo videolar ve örnek projeyle birlikte paketlenir.
+5. Kullanıcılar **Releases** sayfasından EXE’yi indirip çift tıklar; kurulum/CMD/API anahtarı gerekmez.
+
+> Destek: **Telegram / Instagram: [`josef_1510`](https://t.me/josef_1510)** · [Instagram](https://www.instagram.com/josef_1510)
