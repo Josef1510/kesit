@@ -9,6 +9,7 @@ const { startPipeline, cancelPipeline, rerenderClip, renderSceneClip, buildSrt }
 const ytdlp = require("./lib/ytdlp");
 const watcher = require("./lib/watcher");
 const accountsStore = require("./lib/accounts");
+const campaigns = require("./lib/campaigns");
 
 const isDev = !!process.env.KESIT_DEV;
 let win = null;
@@ -1069,6 +1070,42 @@ ipcMain.handle("support:open", async (_e, url) => {
   } catch (error) {
     return { ok: false, message: error.message || String(error) };
   }
+});
+
+/* ------------------------------------------------------- kampanya keşfi */
+
+const userDataDir = () => app.getPath("userData");
+
+ipcMain.handle("campaigns:load", async () => {
+  const store = campaigns.readStore(userDataDir());
+  return {
+    ok: true,
+    updatedAt: store.updatedAt,
+    campaigns: campaigns.filterAndSort(store.campaigns),
+    historyDays: Object.keys(store.history || {}).length ? Object.values(store.history).reduce((m, list) => Math.max(m, list.length), 0) : 0,
+  };
+});
+
+ipcMain.handle("campaigns:refresh", async (_e, options) => {
+  /* Filtreler renderer tarafında uygulanır; tüm kayıtlar döndürülür ki filtre sıfırlanınca liste kaybolmasın. */
+  return campaigns.refresh(userDataDir(), { pages: Number(options?.pages) || 2 });
+});
+
+ipcMain.handle("campaigns:detail", async (_e, id) => {
+  const result = await campaigns.fetchCampaignDetail(id);
+  if (!result.ok) return result;
+  const campaign = campaigns.mergeDetail(userDataDir(), result.detail.id, result.detail);
+  return { ok: true, detail: result.detail, campaign };
+});
+
+ipcMain.handle("campaigns:import", async (_e, text) => campaigns.importInput(userDataDir(), text));
+
+ipcMain.handle("campaigns:clear", async () => campaigns.clear(userDataDir()));
+
+ipcMain.handle("campaigns:start", async (_e, payload) => {
+  const url = String(payload?.url || "").trim();
+  if (!/^https?:\/\//i.test(url)) return { ok: false, message: "Geçerli bir kaynak bağlantısı gir." };
+  return startRun({ ...payload, url }, "campaign");
 });
 
 ipcMain.handle("model:install", async (_e, model) => {

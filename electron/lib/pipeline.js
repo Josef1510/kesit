@@ -701,11 +701,11 @@ async function renderClip({ clip, settings, source, faces, workDir, clipsDir, si
   if (!settings.mute) {
     if (musicIndex >= 0) {
       const volume = clamp(Number(settings.musicVolume) || 0.18, 0, 1);
-      const base = audioFilters.length ? audioFilters.join(",") : "anull";
+      const sourceAudio = source.hasAudio ? `[0:a]${audioFilters.length ? audioFilters.join(",") : "anull"}` : `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=${outDuration.toFixed(3)}`;
       if (settings.musicDucking === false) {
-        filters.push(`[0:a]${base}[voice];[${musicIndex}:a]volume=${volume.toFixed(2)}[m];[voice][m]amix=inputs=2:duration=first:normalize=0[aout]`);
+        filters.push(`${sourceAudio}[voice];[${musicIndex}:a]volume=${volume.toFixed(2)}[m];[voice][m]amix=inputs=2:duration=first:normalize=0[aout]`);
       } else {
-        filters.push(`[0:a]${base}[voice];[voice]asplit=2[v1][v2];[${musicIndex}:a]volume=${volume.toFixed(2)}[m];[m][v2]sidechaincompress=threshold=0.02:ratio=10:attack=20:release=400[md];[v1][md]amix=inputs=2:duration=first:normalize=0[aout]`);
+        filters.push(`${sourceAudio}[voice];[voice]asplit=2[v1][v2];[${musicIndex}:a]volume=${volume.toFixed(2)}[m];[m][v2]sidechaincompress=threshold=0.02:ratio=10:attack=20:release=400[md];[v1][md]amix=inputs=2:duration=first:normalize=0[aout]`);
       }
       audioMap = "[aout]";
       audioIsFilterLabel = true;
@@ -962,7 +962,9 @@ async function runPipeline({ payload, settings, emit }) {
     }
 
     if (source.duration < 5) throw new Error("Video çok kısa (en az 5 saniye olmalı).");
-    if (!source.hasAudio) throw new Error("Bu videoda ses akışı yok; altyazı ve transkript çıkarılamaz.");
+    if (!source.hasAudio) {
+      emit({ type: "log", message: "Ses akışı yok; konuşma yazıya çevrilemeyecek, sahne/görsel modu kullanılacak." });
+    }
 
     /* çıktı klasörleri */
     const baseOutput = settings.outputDir || path.join(app.getPath("videos"), "Kesit");
@@ -979,7 +981,11 @@ async function runPipeline({ payload, settings, emit }) {
     let usedCache = false;
     if (transcript && (!Array.isArray(transcript.segments) || !transcript.segments.length)) transcript = null;
 
-    if (transcript) {
+    if (!source.hasAudio) {
+      transcript = { segments: [], words: [], language };
+      finishStage("audio");
+      finishStage("transcribe");
+    } else if (transcript) {
       usedCache = true;
       emit({ type: "log", message: "Transkript önbellekten alındı; ses çıkarma ve yazıya çevirme atlandı." });
       finishStage("audio");
@@ -1012,24 +1018,29 @@ async function runPipeline({ payload, settings, emit }) {
         }
       };
 
-      await spawnPython(
-        "transcribe.py",
-        ["--audio", wav, "--model", settings.model || "small", "--language", language, "--out", transcriptPath],
-        { signal, onJson: onPythonMessage }
-      );
-
-      if (!fs.existsSync(transcriptPath)) throw new Error("Transkript dosyası oluşmadı.");
-      transcript = readJson(transcriptPath);
-      if (!transcript) {
-        throw new Error("Transkript dosyası okunamadı (yarım kalmış olabilir). İşlemi yeniden başlatmayı dene.");
-      }
-      if (cachePath) {
-        try {
-          fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-          fs.copyFileSync(transcriptPath, cachePath);
-        } catch {
-          /* önbellek yazılamazsa iş devam eder */
+      try {
+        await spawnPython(
+          "transcribe.py",
+          ["--audio", wav, "--model", settings.model || "small", "--language", language, "--out", transcriptPath],
+          { signal, onJson: onPythonMessage }
+        );
+        if (!fs.existsSync(transcriptPath)) throw new Error("Transkript dosyası oluşmadı.");
+        transcript = readJson(transcriptPath);
+        if (!transcript) {
+          throw new Error("Transkript dosyası okunamadı (yarım kalmış olabilir). İşlemi yeniden başlatmayı dene.");
         }
+        if (cachePath) {
+          try {
+            fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+            fs.copyFileSync(transcriptPath, cachePath);
+          } catch {
+            /* önbellek yazılamazsa iş devam eder */
+          }
+        }
+      } catch (error) {
+        if (error.cancelled) throw error;
+        emit({ type: "log", message: `Konuşma yazıya çevrilemedi (${String(error?.message || error).slice(0, 120)}); görsel/sahne moduyla devam ediliyor.` });
+        transcript = { segments: [], words: [], language };
       }
       finishStage("transcribe");
     }
@@ -1066,15 +1077,20 @@ async function runPipeline({ payload, settings, emit }) {
       }
     }
 
-    const segments = transcript.segments || [];
-    const words = transcript.words || [];
-    if (!segments.length) throw new Error("Konuşma bulunamadı. Sessiz video veya desteklenmeyen dil olabilir.");
-    emit({ type: "log", message: `Transkript hazır: ${segments.length} cümle, ${words.length} kelime.` });
-    /* Transkript kalite kontrolü: konuşmanın ne kadarını yazıya döktüğü. */
+    let segments = Array.isArray(transcript.segments) ? transcript.segments : [];
+    let words = Array.isArray(transcript.words) ? transcript.words : [];
+    let noSpeech = false;
+    if (!segments.length) {
+      noSpeech = true;
+      emit({ type: "log", message: "Konuşma bulunamadı; sessiz/görsel mod devrede: sahne kesimi ve ses enerjisine göre klip aranacak." });
+    } else {
+      emit({ type: "log", message: `Transkript hazır: ${segments.length} cümle, ${words.length} kelime.` });
+    }
+    /* Transkript kalite kontrolü: konuşmanın ne kadarını yazıya döktü. */
     const lastSpeechEnd = words.reduce((max, w) => Math.max(max, Number(w.end) || 0), 0)
       || segments.reduce((max, s) => Math.max(max, Number(s.end) || 0), 0);
-    const transcriptCoverage = clamp(lastSpeechEnd / Math.max(1, source.duration), 0, 1);
-    if (transcriptCoverage < 0.6) {
+    const transcriptCoverage = noSpeech ? 0 : clamp(lastSpeechEnd / Math.max(1, source.duration), 0, 1);
+    if (!noSpeech && transcriptCoverage < 0.6) {
       emit({ type: "log", message: `Dikkat: Transkript videonun %${Math.round(transcriptCoverage * 100)}'ini kapsıyor. Daha büyük model veya doğru dil seçmek sonucu iyileştirebilir.` });
     }
 
@@ -1164,34 +1180,39 @@ async function runPipeline({ payload, settings, emit }) {
     if (wantSilence) {
       const index = analysisIndex++;
       const silencePath = path.join(workDir, "silence.json");
-      try {
-        if (!audioWav || !fs.existsSync(audioWav)) {
-          audioWav = path.join(workDir, "audio-analysis.wav");
-          await runFFmpeg(
-            ["-i", source.path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-y", audioWav],
-            { totalSeconds: source.duration, signal }
+      if (!source.hasAudio) {
+        emit({ type: "log", message: "Ses akışı olmadığı için sessizlik analizi atlandı." });
+        analysisFraction(index, 1);
+      } else {
+        try {
+          if (!audioWav || !fs.existsSync(audioWav)) {
+            audioWav = path.join(workDir, "audio-analysis.wav");
+            await runFFmpeg(
+              ["-i", source.path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-y", audioWav],
+              { totalSeconds: source.duration, signal }
+            );
+          }
+          await spawnPython(
+            "silence.py",
+            [
+              "--audio", audioWav,
+              "--out", silencePath,
+              "--threshold-db", String(Number(settings.silenceThresholdDb) || -38),
+              "--min-duration", "0.35",
+              "--padding", "0.12",
+            ],
+            { signal, onJson: onAnalysisJson(index) }
           );
+          const data = readJson(silencePath);
+          silences = Array.isArray(data?.silences) ? data.silences : [];
+          speech = Array.isArray(data?.speech) ? data.speech : [];
+          analysisFraction(index, 1);
+          emit({ type: "log", message: `Sessizlik analizi: ${silences.length} boşluk bulundu.` });
+        } catch (error) {
+          if (error.cancelled) throw error;
+          emit({ type: "log", message: `Sessizlik analizi atlandı: ${error.message}` });
+          analysisFraction(index, 1);
         }
-        await spawnPython(
-          "silence.py",
-          [
-            "--audio", audioWav,
-            "--out", silencePath,
-            "--threshold-db", String(Number(settings.silenceThresholdDb) || -38),
-            "--min-duration", "0.35",
-            "--padding", "0.12",
-          ],
-          { signal, onJson: onAnalysisJson(index) }
-        );
-        const data = readJson(silencePath);
-        silences = Array.isArray(data?.silences) ? data.silences : [];
-        speech = Array.isArray(data?.speech) ? data.speech : [];
-        analysisFraction(index, 1);
-        emit({ type: "log", message: `Sessizlik analizi: ${silences.length} boşluk bulundu.` });
-      } catch (error) {
-        if (error.cancelled) throw error;
-        emit({ type: "log", message: `Sessizlik analizi atlandı: ${error.message}` });
-        analysisFraction(index, 1);
       }
     }
 
@@ -1286,9 +1307,71 @@ async function runPipeline({ payload, settings, emit }) {
       emit({ type: "log", message: `${refinedCount} klip sınırı sahne/sessizlik analizine göre ayarlandı.` });
     }
     if (!clips.length) {
-      throw new Error(payload?.live
-        ? "Canlı kayıtta yeterli konuşma bulunamadı. Konuşmalı bir yayın (haber, podcast, oyun yorumu) dene veya kayıt süresini artır."
-        : "Klip için uygun konuşma bölümü bulunamadı.");
+      const target = Math.max(10, Math.min(90, Number(targetLength) || 30));
+      const duration = Number(source.duration) || 0;
+      const wanted = clamp(Number(settings.clipCount) || 5, 1, 8);
+      const maxCount = Math.max(1, Math.min(wanted, Math.floor(duration / Math.max(8, target * 0.7)) || 1));
+      const scenePoints = (cuts || []).map((c) => Number(c?.t ?? c?.time ?? c)).filter((t) => Number.isFinite(t) && t > 2 && t < duration - 2).sort((a,b)=>a-b);
+      const ranges = [];
+      let cursor = 0;
+      for (const t of scenePoints) { if (t - cursor >= 6) ranges.push({ start: cursor, end: t }); cursor = t; }
+      if (duration - cursor >= 6) ranges.push({ start: cursor, end: duration });
+      const usable = ranges.length ? ranges : [{ start: 0, end: duration }];
+      let visual = [];
+      for (const r of usable) {
+        let pos = r.start;
+        while (pos + 6 < r.end && visual.length < maxCount * 3) {
+          const end = Math.min(r.end, pos + target);
+          const dur = end - pos;
+          if (dur >= 6) visual.push({ start: pos, end, duration: dur, score: 1, energy: 0, reason: "Görsel/sahne" });
+          pos += target;
+        }
+      }
+      if (!visual.length && duration > 0) {
+        const end = Math.min(duration, Math.max(6, target));
+        visual.push({ start: 0, end, duration: Math.max(1, end), score: 1, energy: 0, reason: "Görsel" });
+      }
+      const mid = duration / 2;
+      const baseName = payload?.title || source.name || "Video";
+      visual = visual
+        .sort((a, b) => (Math.abs((a.start + a.end) / 2 - mid) - Math.abs((b.start + b.end) / 2 - mid)))
+        .slice(0, maxCount)
+        .sort((a, b) => a.start - b.start)
+        .map((c, i) => {
+          const start = clamp(c.start, 0, Math.max(0, duration - 1));
+          const end = clamp(c.end, start + 1, duration || start + target);
+          const text = `${baseName} — en iyi bölüm ${i + 1}`;
+          const sentence = { text, start, end, words: [], confidence: 0 };
+          const clipHashtags = campaignHashtags.length ? campaignHashtags.slice(0, 12) : ["#kesit", "#shorts", "#reels", "#clip"];
+          return {
+            index: i + 1,
+            start,
+            end,
+            duration: end - start,
+            text,
+            sentences: [sentence],
+            words: [],
+            title: `${baseName} — bölüm ${i + 1}`,
+            description: noSpeech
+              ? "Konuşma algılanamadığı için sahne/görsel akışına göre otomatik seçildi."
+              : "Uygun konuşma penceresi bulunamadığı için sahne/görsel akışına göre otomatik seçildi.",
+            hashtags: clipHashtags,
+            score: 1,
+            signals: [{ key: "visual", label: noSpeech ? "Görsel/sahne modu" : "Görsel fallback", value: 1 }],
+            reason: noSpeech ? "Konuşma bulunamadı; sahne/görsel akışına göre seçildi." : "Konuşma penceresi yok; sahne/görsel akışına göre seçildi.",
+            faceCx: 0.5,
+            adjusted: { scene: false, silence: false },
+          };
+        });
+      if (visual.length) {
+        clips.push(...visual);
+        emit({ type: "log", message: `${noSpeech ? "Sessiz mod" : "Görsel fallback"}: ${visual.length} klip oluşturuldu.` });
+      }
+      if (!clips.length) {
+        throw new Error(payload?.live
+          ? "Canlı kayıtta yeterli konuşma/görsel hareket bulunamadı. Konuşmalı bir yayın deneyin veya kayıt süresini artırın."
+          : "Klip için uygun bölüm bulunamadı. Video çok kısa veya okunamadı olabilir.");
+      }
     }
     emit({ type: "log", message: `${clips.length} klip seçildi · ${AGENTS.length} yerel ajan çalıştı.` });
     progress("select", 1);

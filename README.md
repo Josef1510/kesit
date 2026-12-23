@@ -39,6 +39,7 @@ Türkçe altyazıyı videoya gömer ve klipleri bilgisayarına kaydeder.
 - **Konuşan giriş / sesli hook (v0.7):** Windows yerel TTS ile klibin ilk saniyelerine kısa giriş cümlesi
 - **Aktif konuşmacı kadrajı (v0.7):** yüz takibi + sohbet sinyaliyle konuşmacıya odaklanma ve bölünmüş ekran modu
 - **Sohbet sinyali (v0.7):** Twitch canlı sohbetindeki hareketlilik klip puanlamasına eklenir
+- **Kampanya Keşfi (v0.9):** Herkese açık Content Rewards kampanyalarını yerel olarak tarar; $/1K, kalan bütçe, günlük yakma, 24 saatlik ödeme ivmesi, ödeme için gereken görüntülenme, kreatör başına kalan, hedef ülke ve kalan gün metrikleriyle filtreler/sıralar. Seçtiğin kampanyanın kurallarını (süre, zorunlu kelime, sabit hashtag) tek tıkla Kesit'in yerel klip ajanlarına uygulayıp klipleri üretir. Üyelik, API anahtarı, abonelik veya kotası yok; tarama geçmişi yalnızca `%APPDATA%/Kesit/campaigns.json` içinde saklanır
 
 > Kesit bağımsız bir açık kaynak projedir. ClipShlip ile bağlı değildir;
 hiçbir kodu, görseli veya markası kullanılmamıştır. Akış ve özellik düzeni
@@ -47,6 +48,14 @@ benzerdir, görsel tasarım tamamen özgündür.
 > YouTube, Twitch, Kick, TikTok, Instagram, Facebook, X, Trovo ve katalogdaki
 > diğer adlar ilgili sahiplerinin ticari markalarıdır. Kesit bu platformlarla
 > bağlı değildir; logolar tanımlama amaçlı özgün geometrik temsillerdir.
+
+## Yeni (v0.9.0) — Kampanya Keşfi
+
+- **Kampanya Keşfi** sayfası: herkese açık Content Rewards kampanyalarını yerel, ücretsiz ve sınırsız tarar; $/1K oranı, kalan bütçe, günlük/24 saatlik ödeme, kalan görüntülenme, ödeme eşiği, kreatör başına kazanç, hedef ülke ve kalan gün metrikleriyle filtreler/sıralar.
+- **Kampanya Asistanı (yerel, API anahtarsız):** seçilen kampanyanın kurallarını özetler, en çok izlenen/kazandıran örnek klipleri çıkarır ve **5 video planı** (hook, açı, süre, kaynak, neden, başlık, açıklama, hashtag) üretir. Plandan kopyalayabilir, ayarlara uygulayabilir veya seçtiğin kaynakla doğrudan klip üretebilirsin; “oyun kampanyası bul” gibi sorularla yerel listede arama yapar, kampanya bağlantısı yapıştırdığında içe aktarma yönlendirmesi verir.
+- Kampanya detayından **kaynak video bağlantıları** listelenir; **“Kampanya için klip üret”** brief, zorunlu kelime ve hashtag'leri Kesit'in yerel klip hattına uygulayıp klipleri üretir.
+- **Konuşmasız / sessiz kaynak desteği:** transkript boşsa, ses akışı yoksa veya yerel Whisper modeli yüklenemezse iş durmaz; sahne kesimi ve süre penceresiyle görsel modda klip üretilir.
+- Tarama yalnızca istediğinde çalışır; geçmiş `%APPDATA%/Kesit/campaigns.json` içinde saklanır. İnternetsiz JSON içe aktarma desteklenir.
 
 ## Yeni (v0.8.2) — platform logoları, 1000+ site ve temalı başlık
 
@@ -153,6 +162,27 @@ kesit/
 - [x] Tek `.exe` portable paket (kurulum yok, CMD yok)
 - [x] GitHub Releases güncelleme kontrolü ve model seçici/sihirbaz
 - [ ] Sessiz arka planda otomatik güncelleme kurulumu
+- [x] Kampanya Keşfi: yerel, ücretsiz ve sınırsız kampanya tarama + metrik/filtre + tek tıkla klip üretimi
+- [x] Yerel Kampanya Asistanı (kurallar, top klipler, 5 video planı + metadata) ve konuşmasız/sessiz kaynaklarda görsel fallback
+
+## Kampanya Keşfi nasıl çalışır?
+
+**Kampanya Keşfi** sayfasındaki “Kampanyaları tara” düğmesi, yalnızca istediğinde herkese açık
+Content Rewards keşif sayfalarını okur ve kampanyaları bu bilgisayara kaydeder. Sonraki taramalarda
+bütçe/harcanan tutar farkından **günlük yakma** ve **24 saatlik ivme** yerel olarak hesaplanır
+(Content Rewards günlük ödeme geçmişi yayınlamaz; geçmiş anlık görüntüleri yalnızca senin PC'nde tutulur).
+
+Filtreler (minimum $/1K, ödeme için maksimum görüntülenme, kalan bütçe, günlük yakma, hedef ülke,
+başvuru gerektirmeyen/aktif/doğrulanmış) tamamen çevrimdışı çalışır; tarama yapmadan önce de
+önbellekteki listeyi inceleyebilirsin. İnternet olmadan JSON içe aktarma da desteklenir.
+
+Bir kampanyayı seçip **“Kampanya için klip üret”** dediğinde Kesit kampanya brief'ini, zorunlu
+kelimeleri ve hashtag'leri mevcut **Kampanya modu** ayarlarına uygular; kaynak video bağlantısını
+(`yt-dlp` → gömülü Whisper → 9 yerel klip ajanı → dikey render → altyazı → metadata → yayın kiti)
+hattına besler. HopVisor benzeri bir akışın tamamı ücretsiz, sınırsız ve hesapsız şekilde yerel olarak çalışır.
+
+> Kesit bu platformlarla bağlı değildir; metrikler karar destektir, gelir garantisi değildir.
+> Kaynak sayfa yapısı değişirse tarama etkilenebilir; bu durumda JSON/içe aktarma yolu kullanılabilir.
 
 ---
 
@@ -183,7 +213,7 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```bat
    git init
    git add .
-   git commit -m "Kesit v0.8.2 - platform logolari, 1638 site, ornek videolar, temali baslik"
+   git commit -m "Kesit v0.9.0 - Kampanya Kesfi, yerel tarama ve klip uretimi"
    ```
 2. GitHub’da yeni bir **public repository** oluştur, remote ekle ve push et:
    ```bat
@@ -193,10 +223,10 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```
 3. Sürüm etiketi oluştur:
    ```bat
-   git tag v0.8.2
-   git push origin v0.8.2
+   git tag v0.9.0
+   git push origin v0.9.0
    ```
-4. GitHub **Actions > Build Windows Portable** işi `v0.8.2` etiketiyle otomatik çalışır; `Kesit-Portable-0.8.2.exe` **Releases** sayfasına yüklenir.
+4. GitHub **Actions > Build Windows Portable** işi `v0.9.0` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.0.exe` **Releases** sayfasına yüklenir.
    Workflow, `python-runtime/` ve `models/` klasörlerini CI sırasında oluşturur; bu büyük dosyalar repoya eklenmez (`.gitignore`).
    EXE; ffmpeg/ffprobe/yt-dlp, gömülü Python, Whisper modeli, demo videolar ve örnek projeyle birlikte paketlenir.
 5. Kullanıcılar **Releases** sayfasından EXE’yi indirip çift tıklar; kurulum/CMD/API anahtarı gerekmez.

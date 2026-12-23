@@ -70,6 +70,13 @@ contextBridge.exposeInMainWorld("kesit", {
   watchCheck: (id) => ipcRenderer.invoke("watch:check", id),
   watchGrab: (id) => ipcRenderer.invoke("watch:grab", id),
 
+  campaignsLoad: () => ipcRenderer.invoke("campaigns:load"),
+  campaignsRefresh: (options) => ipcRenderer.invoke("campaigns:refresh", options || {}),
+  campaignsDetail: (id) => ipcRenderer.invoke("campaigns:detail", id),
+  campaignsImport: (text) => ipcRenderer.invoke("campaigns:import", text),
+  campaignsClear: () => ipcRenderer.invoke("campaigns:clear"),
+  campaignsStart: (payload) => ipcRenderer.invoke("campaigns:start", payload),
+
   reveal: (file) => ipcRenderer.invoke("shell:reveal", file),
   openFile: (file) => ipcRenderer.invoke("shell:open", file),
 

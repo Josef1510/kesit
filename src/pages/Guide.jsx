@@ -65,6 +65,18 @@ const FAQ = [
     a: "Dört bölüm var: AI servisleri (opsiyonel API anahtarları), yayın hesapları (TikTok/YouTube/Instagram/Facebook için isim ve kullanıcı adı), tarayıcı oturumları (giriş isteyen canlılar için yt-dlp çerez profili) ve yerel profiller (bu bilgisayardaki kullanıcı alanları). Tümü accounts.json dosyasında tutulur; Kesit'te bulut hesabı veya giriş yoktur. Yayın hesapları otomatik yükleme yapmaz, yayın kitini hazırlar.",
   },
   {
+    q: "Kampanya Keşfi nedir, ücretli mi?",
+    a: "Tamamen ücretsiz ve sınırsızdır. Kampanya Keşfi sayfası herkese açık Content Rewards kampanyalarını yalnızca sen tıkladığında bu bilgisayara kaydeder; $/1K oranı, kalan bütçe, günlük/24 saatlik ödeme hızı, ödeme için gereken görüntülenme, hedef ülke ve kalan gün gibi metrikleri yerel olarak hesaplar. Bir kampanyayı seçip 'Kampanya için klip üret' dediğinde brief, zorunlu kelimeler ve hashtag'ler Kesit'in yerel klip hattına uygulanır. Hesap, abonelik veya API anahtarı gerekmez; geçmiş yalnızca campaigns.json dosyasında tutulur.",
+  },
+  {
+    q: "Kampanya Asistanı bana neler üretir?",
+    a: "Seçilen kampanyanın brief'ini ve ödeme kurallarını özetler, varsa en çok izlenen örnek klipleri listeler ve 5 video planı çıkarır: hook, açı, süre, kaynak, neden, başlık, açıklama ve hashtag. Her planı kopyalayabilir, 'Ayarları uygula' ile Kesit ayarlarına taşıyabilir veya 'Bu kaynakla üret' ile doğrudan klip üretebilirsin. Asistan tamamen yerel ve kural tabanlıdır; API anahtarı veya hesap gerekmez.",
+  },
+  {
+    q: "Konuşması olmayan / sessiz videodan klip çıkarılır mı?",
+    a: "Evet. Konuşma algılanamadığında, video hiç ses akışı içermediğinde veya yerel Whisper modeli yüklenemediğinde Kesit işi durdurmaz; sahne kesimleri ve süre penceresiyle görsel modda klip üretir. Başlık, açıklama ve hashtag'ler de yerel ajanlarla hazırlanır.",
+  },
+  {
     q: "Destek ve iletişim?",
     a: "Kesit açık kaynaklıdır ve satılmaz. Soru, öneri veya geri bildirim için Telegram/Instagram: josef_1510.",
   },

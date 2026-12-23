@@ -10,6 +10,8 @@ import Results from "./pages/Results.jsx";
 import Editor from "./pages/Editor.jsx";
 import Projects from "./pages/Projects.jsx";
 import Watchers from "./pages/Watchers.jsx";
+import Campaigns from "./pages/Campaigns.jsx";
+import { campaignPatch } from "./lib/campaign-helpers.js";
 import Guide from "./pages/Guide.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
 import Accounts from "./pages/Accounts.jsx";
@@ -19,6 +21,7 @@ const api = window.kesit;
 const NAV = [
   { id: "home", label: "Ana sayfa", icon: "home" },
   { id: "projects", label: "Projeler", icon: "folder" },
+  { id: "campaigns", label: "Kampanya Keşfi", icon: "spark" },
   { id: "watch", label: "Canlı izleme", icon: "zap" },
   { id: "guide", label: "Rehber", icon: "guide" },
   { id: "settings", label: "Ayarlar", icon: "settings" },
@@ -412,6 +415,53 @@ export default function App() {
     }
     return data;
   }, [notify, refreshTool]);
+
+  /* Kampanya Keşfi: seçilen kampanyanın kurallarını uygula, istenirse doğrudan klip üret. */
+  const prepareCampaign = useCallback(async ({ campaign, detail, sourceUrl }) => {
+    const next = { ...settingsRef.current, ...campaignPatch(campaign, detail) };
+    setSettings(next);
+    settingsRef.current = next;
+    await api.saveSettings(next);
+    /* Bağlantıyı çözümlemeden uygula: çevrimdışıyken veya yt-dlp kurulmamışken de
+       kampanya kuralları kaydedilir; indirme gerekiyorsa üretim aşamasında yapılır. */
+    return { url: String(sourceUrl || "").trim(), title: campaign?.title || "" };
+  }, []);
+
+  const applyCampaignSettings = useCallback(async (payload) => {
+    const info = await prepareCampaign(payload);
+    setPage("clip-settings");
+    notify(`Kampanya kuralları uygulandı: ${shortName(payload.campaign.title || info.title, 42)}`);
+  }, [notify, prepareCampaign]);
+
+  const produceCampaignClips = useCallback(async (payload) => {
+    if (run.running) {
+      setPage("progress");
+      notify("Zaten çalışan bir iş var.", "warn");
+      return;
+    }
+    const info = await prepareCampaign(payload);
+    setRun({
+      ...emptyRun(),
+      running: true,
+      startedAt: Date.now(),
+      expected: settingsRef.current.clipCount || 5,
+    });
+    setResult({ clips: [], projectDir: "", sourceName: "", elapsedMs: 0 });
+    setPage("progress");
+    const response = await api.campaignsStart({
+      url: info.url || payload.sourceUrl,
+      title: payload.campaign.title || info.title,
+      platform: info.platform || null,
+      campaignId: payload.campaign.id || null,
+      campaignTitle: payload.campaign.title || "",
+    });
+    if (!response?.ok) {
+      const message = response?.message || "Klip işi başlatılamadı.";
+      setRun((prev) => ({ ...prev, running: false, error: message }));
+      throw new Error(message);
+    }
+    notify("Kampanya kuralları uygulandı; klipler hazırlanıyor.", "warn");
+  }, [notify, prepareCampaign, run.running]);
 
   const startJob = useCallback(async () => {
     if (!api) return;
@@ -1108,6 +1158,15 @@ export default function App() {
               onToggleFavorite={toggleFavorite}
               onNew={newVideo}
               onRefresh={refreshLibrary}
+            />
+          ) : null}
+
+          {page === "campaigns" ? (
+            <Campaigns
+              onProduce={produceCampaignClips}
+              onApplySettings={applyCampaignSettings}
+              onNotify={notify}
+              runBusy={run.running}
             />
           ) : null}
 
