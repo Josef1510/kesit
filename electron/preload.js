@@ -78,6 +78,7 @@ contextBridge.exposeInMainWorld("kesit", {
   campaignsStart: (payload) => ipcRenderer.invoke("campaigns:start", payload),
 
   reveal: (file) => ipcRenderer.invoke("shell:reveal", file),
+  openLink: (url) => ipcRenderer.invoke("shell:open-link", url),
   openFile: (file) => ipcRenderer.invoke("shell:open", file),
 
   mediaUrl: (file) => `kesit://media/?p=${encodeURIComponent(file)}`,

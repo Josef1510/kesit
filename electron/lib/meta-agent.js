@@ -29,7 +29,7 @@ function clampText(text, max = 2200) {
   return s.length > max ? `${s.slice(0, max)}...` : s;
 }
 
-function normalizeTags(tags, fallback = []) {
+function normalizeTags(tags, fallback = [], limit = 10) {
   const list = Array.isArray(tags) ? tags : String(tags || "").split(/[\s,]+/);
   const out = [];
   const seen = new Set();
@@ -42,7 +42,7 @@ function normalizeTags(tags, fallback = []) {
     if (t.length < 3 || seen.has(key)) continue;
     seen.add(key);
     out.push(t);
-    if (out.length >= 10) break;
+    if (out.length >= limit) break;
   }
   return out.length ? out : fallback;
 }
@@ -166,11 +166,19 @@ function cleanupFrames(frames) {
   }
 }
 
-function buildPrompt({ clip, visual, sourceName, language }) {
+function buildPrompt({ clip, visual, sourceName, language, campaignRules }) {
   const lang = language === "en" ? "English" : "Türkçe";
   const speech = clampText(clip.text || (clip.words || []).map((w) => w.word || w.text || "").join(" "), 1400);
   const title = String(clip.title || "").trim();
   const reason = Array.isArray(clip.reasons) && clip.reasons.length ? `\nNeden seçildi: ${clip.reasons.join(", ")}` : "";
+  const campaignLines = campaignRules?.enabled ? [
+    `KAMPANYA KURALLARI (zorunlu):`,
+    `- Marka/kampanya: ${clampText([campaignRules.brand, campaignRules.title].filter(Boolean).join(" · "), 140)}`,
+    campaignRules.hashtags?.length ? `- Zorunlu hashtag'ler (mutlaka hashtags listesinde bulunsun): ${campaignRules.hashtags.join(" ")}` : "",
+    campaignRules.keywords?.length ? `- Açıklamada geçmesi gereken kelimeler: ${campaignRules.keywords.slice(0, 8).join(", ")}` : "",
+    campaignRules.captionHint ? `- Caption kuralı: ${clampText(campaignRules.captionHint, 180)}` : "",
+    `- Konuşma olmasa bile görüntü karelerine göre üret; sessiz/desteklenmeyen transkript bahsi geçmesin.`,
+  ].filter(Boolean) : [];
   return [
     `Sen bir kısa dikey video (shorts/reels/tiktok) metadata editörüsün. Cevabı ${lang} olarak ver.`,
     `SADECE geçerli JSON döndür: {"title":"...","description":"...","hashtags":["#...","#..."]}`,
@@ -179,6 +187,7 @@ function buildPrompt({ clip, visual, sourceName, language }) {
     `- description: 1-2 kısa cümle; klibin gerçekten gösterdiği/söylediği somut konuyu anlat.`,
     `- hashtags: 5-10 adet, her biri # ile başlamalı, görüntüdeki/konuşmadaki somut konuya uygun.`,
     `- Uydurma bilgi yazma. Görüntü analizi ve transkripti KAYNAK olarak kullan.`,
+    ...campaignLines,
     `Kaynak video: ${clampText(sourceName || "video", 120)}`,
     `Taslak başlık: ${clampText(title, 120)}`,
     `Klip süresi: ${Math.round(Number(clip.duration) || 0)} sn${reason}`,
@@ -191,10 +200,16 @@ function buildPrompt({ clip, visual, sourceName, language }) {
   ].join("\n");
 }
 
-function finishMeta(parsed, clip, providerLabel, visual, visionLabel, modelLabel) {
+function finishMeta(parsed, clip, providerLabel, visual, visionLabel, modelLabel, campaignRules) {
   const title = clampText(parsed.title || "", 90);
   const description = clampText(parsed.description || "", 340);
-  const hashtags = normalizeTags(parsed.hashtags, clip.hashtags || []);
+  const hashtags = normalizeTags(
+    campaignRules?.enabled
+      ? [...(campaignRules.hashtags || []), ...(Array.isArray(parsed.hashtags) ? parsed.hashtags : []), ...(clip.hashtags || [])]
+      : (Array.isArray(parsed.hashtags) ? parsed.hashtags : (clip.hashtags || [])),
+    clip.hashtags || [],
+    campaignRules?.enabled ? 14 : 10
+  );
   if (!title && !description) throw new Error("AI yanıtı boş");
   return {
     title: title || clip.title,
@@ -232,7 +247,7 @@ async function describeOllamaFrames({ frames, url, model, language, timeoutMs, e
   }
 }
 
-async function generateOllama({ clip, sourceName, language, settings, sourcePath, workDir, emit, timeoutMs }) {
+async function generateOllama({ clip, sourceName, language, settings, sourcePath, workDir, emit, timeoutMs, campaignRules }) {
   const baseUrl = String(settings?.metaAgentUrl || "http://127.0.0.1:11434").replace(/\/+$/, "");
   const models = await availableModels(baseUrl, 4000);
   if (!models.length) throw new Error("Ollama bulunamadı");
@@ -246,7 +261,7 @@ async function generateOllama({ clip, sourceName, language, settings, sourcePath
     visual = await describeOllamaFrames({ frames, url: baseUrl, model: visionModel, language, timeoutMs, emit });
   }
   cleanupFrames(frames);
-  const prompt = buildPrompt({ clip, visual, sourceName, language });
+  const prompt = buildPrompt({ clip, visual, sourceName, language, campaignRules });
   const res = await postJson(`${baseUrl}/api/generate`, {
     model: textModel || models[0], prompt, stream: false, format: "json",
     options: { temperature: 0.4, num_predict: 280 },
@@ -254,7 +269,7 @@ async function generateOllama({ clip, sourceName, language, settings, sourcePath
   const rawText = String(res?.response || "");
   const parsed = extractJson(rawText);
   if (!parsed) throw new Error(`Ollama JSON değil: ${rawText.slice(0, 120)}`);
-  return finishMeta(parsed, clip, "ollama-local", visual, visionModel, textModel || models[0]);
+  return finishMeta(parsed, clip, "ollama-local", visual, visionModel, textModel || models[0], campaignRules);
 }
 
 /* --------------------------- Gemini / OpenAI --------------------------- */
@@ -299,7 +314,7 @@ async function describeExternalFrames({ account, frames, language, timeoutMs, em
   }
 }
 
-async function generateExternal({ account, clip, sourceName, language, sourcePath, workDir, emit, settings, timeoutMs }) {
+async function generateExternal({ account, clip, sourceName, language, sourcePath, workDir, emit, settings, timeoutMs, campaignRules }) {
   const frames = sourcePath
     ? extractFrames({ sourcePath, start: clip.start, end: clip.end, count: Number(settings?.metaAgentFrames) || 2, workDir })
     : [];
@@ -331,7 +346,7 @@ async function generateExternal({ account, clip, sourceName, language, sourcePat
   }
   const parsed = extractJson(rawText);
   if (!parsed) throw new Error(`${provider} JSON değil: ${rawText.slice(0, 120)}`);
-  return finishMeta(parsed, clip, provider, visual, account.visionModel || account.model, account.model);
+  return finishMeta(parsed, clip, provider, visual, account.visionModel || account.model, account.model, campaignRules);
 }
 
 /* --------------------------- Orkestrasyon --------------------------- */
@@ -345,6 +360,7 @@ async function generateClipMeta({
   workDir,
   emit = () => {},
   accounts = [],
+  campaignRules = null,
 }) {
   if (settings?.metaAgentEnabled === false) return null;
   const timeoutMs = Math.max(8000, Number(settings?.metaAgentTimeoutMs) || 45000);
@@ -355,7 +371,7 @@ async function generateClipMeta({
     const provider = String(account.provider || "").toLowerCase();
     if (!["gemini", "openai", "openrouter", "groq"].includes(provider)) continue;
     try {
-      const meta = await generateExternal({ account, clip, sourceName, language, sourcePath, workDir, emit, settings, timeoutMs });
+      const meta = await generateExternal({ account, clip, sourceName, language, sourcePath, workDir, emit, settings, timeoutMs, campaignRules });
       if (emit) emit({ type: "log", message: `AI metadata ajanı: ${account.name || provider} kullanıldı.` });
       return meta;
     } catch (error) {
@@ -366,7 +382,7 @@ async function generateClipMeta({
   // 2) Yerel Ollama (kuruluysa)
   if (settings?.metaAgentProvider !== "embedded") {
     try {
-      return await generateOllama({ clip, sourceName, language, settings, sourcePath, workDir, emit, timeoutMs });
+      return await generateOllama({ clip, sourceName, language, settings, sourcePath, workDir, emit, timeoutMs, campaignRules });
     } catch (error) {
       if (emit) emit({ type: "log", message: `Ollama atlandı: ${String(error?.message || error).slice(0, 140)}` });
     }

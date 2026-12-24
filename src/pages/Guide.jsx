@@ -69,12 +69,16 @@ const FAQ = [
     a: "Tamamen ücretsiz ve sınırsızdır. Kampanya Keşfi sayfası herkese açık Content Rewards kampanyalarını yalnızca sen tıkladığında bu bilgisayara kaydeder; $/1K oranı, kalan bütçe, günlük/24 saatlik ödeme hızı, ödeme için gereken görüntülenme, hedef ülke ve kalan gün gibi metrikleri yerel olarak hesaplar. Bir kampanyayı seçip 'Kampanya için klip üret' dediğinde brief, zorunlu kelimeler ve hashtag'ler Kesit'in yerel klip hattına uygulanır. Hesap, abonelik veya API anahtarı gerekmez; geçmiş yalnızca campaigns.json dosyasında tutulur.",
   },
   {
+    q: "Kampanya kimin hesabına gönderilir, Kesit otomatik yükler mi?",
+    a: "Hayır, Kesit otomatik yükleme veya gönderim yapmaz ve şifre saklamaz. Her kampanyada banner, marka logosu, kampanya sahibi (yayıncı), doğrulama durumu, yayıncı profili ve kampanya sayfası açıkça gösterilir. Hazırladığın klipleri Content Rewards hesabınla 'Kampanyaya git / katıl' bağlantısından ilgili kampanya sayfasına yükleyebilirsin; güncel şartlar için kampanya sayfası esastır.",
+  },
+  {
     q: "Kampanya Asistanı bana neler üretir?",
     a: "Seçilen kampanyanın brief'ini ve ödeme kurallarını özetler, varsa en çok izlenen örnek klipleri listeler ve 5 video planı çıkarır: hook, açı, süre, kaynak, neden, başlık, açıklama ve hashtag. Her planı kopyalayabilir, 'Ayarları uygula' ile Kesit ayarlarına taşıyabilir veya 'Bu kaynakla üret' ile doğrudan klip üretebilirsin. Asistan tamamen yerel ve kural tabanlıdır; API anahtarı veya hesap gerekmez.",
   },
   {
     q: "Konuşması olmayan / sessiz videodan klip çıkarılır mı?",
-    a: "Evet. Konuşma algılanamadığında, video hiç ses akışı içermediğinde veya yerel Whisper modeli yüklenemediğinde Kesit işi durdurmaz; sahne kesimleri ve süre penceresiyle görsel modda klip üretir. Başlık, açıklama ve hashtag'ler de yerel ajanlarla hazırlanır.",
+    a: "Evet. Konuşma algılanamadığında, video hiç ses akışı içermediğinde veya yerel Whisper modeli yüklenemediğinde Kesit işi durdurmaz; sahne kesimleri ve süre penceresiyle görsel modda klip üretir. Başlık, açıklama ve hashtag'ler yerel ajanlarla hazırlanır; kampanya modundaysa ses/transkriptten bağımsız olarak her klipte kampanya brief'i, zorunlu kelimeler ve hashtag'ler son kez uygulanır ve kural uygunluğu gösterilir.",
   },
   {
     q: "Destek ve iletişim?",

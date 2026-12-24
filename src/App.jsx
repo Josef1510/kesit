@@ -11,7 +11,7 @@ import Editor from "./pages/Editor.jsx";
 import Projects from "./pages/Projects.jsx";
 import Watchers from "./pages/Watchers.jsx";
 import Campaigns from "./pages/Campaigns.jsx";
-import { campaignPatch } from "./lib/campaign-helpers.js";
+import { campaignPatch, campaignInfoFrom } from "./lib/campaign-helpers.js";
 import Guide from "./pages/Guide.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
 import Accounts from "./pages/Accounts.jsx";
@@ -253,6 +253,7 @@ export default function App() {
           agents: event.agents || [],
           projectDir: event.projectDir || "",
           sourceName: event.sourceName || "",
+          campaignInfo: event.campaignInfo || null,
           elapsedMs: event.elapsedMs || 0,
         });
         if (queueRunRef.current?.active) {
@@ -454,6 +455,7 @@ export default function App() {
       platform: info.platform || null,
       campaignId: payload.campaign.id || null,
       campaignTitle: payload.campaign.title || "",
+      campaignInfo: campaignInfoFrom(payload.campaign, payload.detail),
     });
     if (!response?.ok) {
       const message = response?.message || "Klip işi başlatılamadı.";
@@ -1135,6 +1137,7 @@ export default function App() {
               settings={settings}
               onOpenClip={setPlayer}
               onReveal={(target) => api?.reveal(target)}
+              onOpenLink={(url) => api?.openLink(url)}
               onExport={exportAll}
               onKit={exportKit}
               kitBusy={kitBusy}

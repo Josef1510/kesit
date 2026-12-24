@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Icon from "../lib/icons.jsx";
 import { answerCampaignQuestion, makeVideoPlans } from "../lib/campaign-assistant.js";
+import { campaignDestination } from "../lib/campaign-helpers.js";
 
 const api = window.kesit;
 
@@ -116,6 +117,17 @@ function timeAgo(value) {
   if (hr < 24) return `${hr} sa önce`;
   return `${Math.floor(hr / 24)} gün önce`;
 }
+
+function SafeImg({ src, alt, className = "", fallback = "" }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (!src || failed) {
+    return <span className={`camp-img-fallback ${className}`} aria-label={alt || ""}>{fallback || "K"}</span>;
+  }
+  return <img className={className} src={src} alt={alt || ""} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+}
+
+const openLink = (url) => { if (url && /^https?:\/\//i.test(url)) window.open(url, "_blank"); };
 
 function Stat({ label, value, hint }) {
   return (
@@ -513,15 +525,17 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                   tabIndex={0}
                   onKeyDown={(e) => { if (e.key === "Enter") openCampaign(c); }}
                 >
-                  <div className="camp-card-top">
-                    <div className="camp-score" title="Kesit uygunluk skoru">
-                      <b>{score}</b>
-                      <small>skor</small>
-                    </div>
+                  <div className="camp-card-media">
+                    <SafeImg src={c.bannerUrl || c.thumbnail} alt={c.title} className="camp-card-banner" fallback={(c.brand || c.title || "K").slice(0, 1).toUpperCase()} />
+                    <span className="camp-card-score" title="Kesit uygunluk skoru">{score}</span>
+                    <span className="camp-card-rate">{c.rateLabel}</span>
+                    {c.avatar ? <SafeImg src={c.avatar} alt={c.brand || c.organization} className="camp-card-avatar" /> : null}
+                  </div>
+                  <div className="camp-card-body">
                     <div className="camp-card-title">
                       <h3>{c.title}</h3>
                       <p>
-                        {c.brand || c.organization || "Marka"}
+                        {c.organizationName || c.brand || c.organization || "Marka"}
                         {c.category ? ` · ${c.category}` : ""}
                         {c.daysLive ? ` · ${c.daysLive} gündür yayında` : ""}
                       </p>
@@ -532,10 +546,6 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                         {c.audience ? <span className="camp-badge">{c.audience.country} ≥%{c.audience.percent}</span> : null}
                         {(c.platforms || []).slice(0, 3).map((p) => <span key={p} className="camp-badge">{p}</span>)}
                       </div>
-                    </div>
-                    <div className="camp-rate">
-                      <b>{c.rateLabel}</b>
-                      <small>1.000 görüntülenme</small>
                     </div>
                   </div>
 
@@ -561,8 +571,56 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                 <h3><Icon name="spark" size={16} /> Kampanya detayı</h3>
                 <span className="tiny-badge ok">Skor {scoreOf(selected)}</span>
               </div>
-              <h2 className="camp-detail-title">{selected.title}</h2>
-              <p className="camp-detail-sub">{selected.brand || selected.organization || "Content Rewards"}</p>
+              {(() => {
+                const dest = campaignDestination(selected, detail);
+                return (
+                  <>
+                    <div className="camp-hero">
+                      <SafeImg src={dest.bannerUrl} alt={selected.title} className="camp-hero-banner" fallback={(dest.brand || "K").slice(0, 1).toUpperCase()} />
+                      <div className="camp-hero-overlay">
+                        <div className="camp-hero-brand">
+                          <SafeImg src={dest.avatarUrl} alt={dest.publisherName} className="camp-hero-avatar" />
+                          <div>
+                            <strong>{dest.publisherName}</strong>
+                            <small>{dest.publisherHandle ? `@${dest.publisherHandle}` : "Content Rewards yayıncısı"}{selected.isVerified ? " · Doğrulanmış" : ""}</small>
+                          </div>
+                        </div>
+                        <h2 className="camp-detail-title">{selected.title}</h2>
+                        <div className="camp-hero-meta">
+                          <span>{selected.rateLabel}</span>
+                          <span>{money(selected.budgetLeft)} kaldı</span>
+                          {(dest.platforms || []).map((p) => <span key={p}>{p}</span>)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="camp-destination">
+                      <div className="camp-destination-head">
+                        <Icon name="link" size={15} />
+                        <b>Kime / nereye gönderilir?</b>
+                      </div>
+                      <p>
+                        Bu kampanyanın sahibi <strong>{dest.publisherName}</strong>. Klipleri hazırladıktan sonra
+                        Content Rewards üzerinden <strong>kampanya sayfasına</strong> girip oradan katılır ve
+                        yükleyebilirsin. Kesit giriş/şifre istemez, otomatik yayın yapmaz.
+                      </p>
+                      <div className="camp-destination-links">
+                        {dest.campaignUrl ? (
+                          <button type="button" className="btn tiny primary" onClick={() => openLink(dest.campaignUrl)}>
+                            <Icon name="link" size={13} /> Kampanyaya git / katıl
+                          </button>
+                        ) : null}
+                        {dest.publisherUrl ? (
+                          <button type="button" className="btn tiny subtle" onClick={() => openLink(dest.publisherUrl)}>
+                            <Icon name="user" size={13} /> Yayıncı profili
+                          </button>
+                        ) : null}
+                      </div>
+                      {dest.campaignUrl ? <code className="camp-destination-url">{dest.campaignUrl}</code> : null}
+                    </div>
+                  </>
+                );
+              })()}
 
               <div className="camp-detail-stats">
                 <Stat label="Oran" value={selected.rateLabel} />

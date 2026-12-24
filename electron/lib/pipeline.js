@@ -14,6 +14,7 @@ const chat = require("./chat");
 const { generateClipMeta } = require("./meta-agent");
 const { generateHookWav } = require("./tts");
 const accountsStore = require("./accounts");
+const { rulesFromSettings, applyCampaignRules } = require("./campaign-rules");
 
 /* Altyazı yerel ayarı: dil kodundan bölge koduna (tr → tr-TR). */
 const CAPTION_LOCALES = {
@@ -1227,8 +1228,11 @@ async function runPipeline({ payload, settings, emit }) {
       return inside.filter((sample) => Number(sample.fw) > 0).length / inside.length;
     };
 
-    /* Kampanya modu: brief'teki süre kuralı, zorunlu kelimeler ve hashtag'ler. */
-    const campaign = Boolean(settings.campaignEnabled);
+    /* Kampanya modu: brief'teki süre kuralı, zorunlu kelimeler ve hashtag'ler.
+       Kurallar konuşma/transkriptten bağımsız olarak tüm kliplere uygulanır. */
+    const campaignInfo = payload?.campaignInfo || null;
+    const campaignRules = rulesFromSettings(settings, campaignInfo);
+    const campaign = campaignRules.enabled;
     const campaignKeywords = campaign
       ? String(settings.campaignKeywords || "").split(/[,\n;]/).map((s) => s.trim()).filter(Boolean)
       : [];
@@ -1285,6 +1289,7 @@ async function runPipeline({ payload, settings, emit }) {
             workDir,
             emit,
             accounts: accountsStore.list("ai"),
+            campaignRules,
           });
           if (meta?.title) clip.title = meta.title;
           if (meta?.description) clip.description = meta.description;
@@ -1373,6 +1378,12 @@ async function runPipeline({ payload, settings, emit }) {
           : "Klip için uygun bölüm bulunamadı. Video çok kısa veya okunamadı olabilir.");
       }
     }
+    /* Konuşmalı, sessiz, görsel fallback veya AI metadata ile üretilmiş fark etmez:
+       her bölünen klip kampanya kurallarına göre son kez işlenir. */
+    if (campaign) {
+      for (const clip of clips) applyCampaignRules(clip, campaignRules);
+      emit({ type: "log", message: `Kampanya kuralları ${clips.length} klip için uygulandı (${campaignRules.hashtags.length} hashtag, ${campaignRules.keywords.length} anahtar kelime).` });
+    }
     emit({ type: "log", message: `${clips.length} klip seçildi · ${AGENTS.length} yerel ajan çalıştı.` });
     progress("select", 1);
     finishStage("select");
@@ -1404,6 +1415,9 @@ async function runPipeline({ payload, settings, emit }) {
       }
       rendered.push(result);
     }
+    /* Son kontrol: render/AI ajanı başlık-açıklamayı değiştirmiş olsa bile
+       teslim edilen her klip kampanya kurallarına uygun kalır. */
+    if (campaign) for (const clip of rendered) applyCampaignRules(clip, campaignRules);
     finishStage("render");
 
     /* Sahne aralıkları: kesinti noktalarından kullanıcıya gösterilebilir listeye dönüşür. */
@@ -1452,7 +1466,22 @@ async function runPipeline({ payload, settings, emit }) {
         coverage: Number(transcriptCoverage.toFixed(3)),
       },
       chat: { peaks: chatPeaks.length },
-      campaign: { enabled: campaign, targetLength, keywords: campaignKeywords, hashtags: campaignHashtags },
+      campaign: {
+        enabled: campaign,
+        targetLength,
+        keywords: campaignRules.keywords,
+        hashtags: campaignRules.hashtags,
+        duration: campaignRules.duration,
+        brand: campaignRules.brand,
+        title: campaignRules.title,
+        url: campaignRules.url,
+        publisherName: campaignRules.publisherName,
+        publisherUrl: campaignRules.publisherUrl,
+        platforms: campaignRules.platforms,
+        bannerUrl: campaignInfo?.bannerUrl || "",
+        avatarUrl: campaignInfo?.avatarUrl || "",
+        rateLabel: campaignInfo?.rateLabel || "",
+      },
       analysis: {
         sceneCuts: cuts.length,
         scenes: sceneRanges,
@@ -1471,6 +1500,8 @@ async function runPipeline({ payload, settings, emit }) {
         title: c.title,
         description: c.description,
         hashtags: c.hashtags,
+        tags: c.tags || [],
+        campaignRuleCheck: c.campaignRuleCheck || null,
         altTitles: c.altTitles || [],
         reasons: c.reasons,
         encoder: c.encoder,
@@ -1501,6 +1532,25 @@ async function runPipeline({ payload, settings, emit }) {
       sourceUrl: payload?.url || null,
       thumb: rendered[0]?.thumb || null,
       duration: source.duration,
+      campaignInfo: campaign ? {
+        id: campaignInfo?.id || "",
+        title: campaignRules.title,
+        brand: campaignRules.brand,
+        organization: campaignInfo?.organization || "",
+        organizationName: campaignInfo?.organizationName || campaignRules.publisherName,
+        organizationUrl: campaignRules.publisherUrl,
+        publisherName: campaignRules.publisherName,
+        publisherUrl: campaignRules.publisherUrl,
+        url: campaignRules.url,
+        bannerUrl: campaignInfo?.bannerUrl || "",
+        avatarUrl: campaignInfo?.avatarUrl || "",
+        rateLabel: campaignInfo?.rateLabel || "",
+        platforms: campaignRules.platforms,
+        description: (campaignInfo?.description || campaignRules.brief || "").slice(0, 2600),
+        duration: campaignRules.duration,
+        hashtags: campaignRules.hashtags,
+        keywords: campaignRules.keywords,
+      } : null,
       elapsedMs: Date.now() - overall.started,
     });
     activeController = null;

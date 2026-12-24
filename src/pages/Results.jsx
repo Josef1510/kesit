@@ -10,7 +10,14 @@ function clipCopyText(clip) {
     .trim();
 }
 
-export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace }) {
+function SafeImg({ src, alt, className = "", fallback = "K" }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (!src || failed) return <span className={`camp-img-fallback ${className}`}>{fallback}</span>;
+  return <img className={className} src={src} alt={alt || ""} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+}
+
+export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace, onOpenLink }) {
   const clips = useMemo(
     () => [...(result.clips || [])].sort((a, b) => (b.score || 0) - (a.score || 0)),
     [result.clips]
@@ -146,12 +153,12 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
           </button>
           <button
             type="button"
-            className="btn subtle"
+            className={result.campaignInfo ? "btn primary" : "btn subtle"}
             onClick={onKit}
             disabled={!clips.length || kitBusy}
-            title="Her klip için TikTok, Shorts ve Reels metinlerini hazırla"
+            title={result.campaignInfo ? "Kampanya teslim kitini ve kurallı metinleri hazırla" : "Her klip için TikTok, Shorts ve Reels metinlerini hazırla"}
           >
-            <Icon name="spark" size={16} /> {kitBusy ? "Hazırlanıyor…" : "Yayın kiti"}
+            <Icon name="spark" size={16} /> {kitBusy ? "Hazırlanıyor…" : (result.campaignInfo ? "Kampanya teslim kiti" : "Yayın kiti")}
           </button>
           <button type="button" className="btn subtle" onClick={() => onReveal(result.projectDir)}>
             <Icon name="folder" size={16} /> Klasörü aç
@@ -215,6 +222,61 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
           <p className="bulk-info">Video yeniden kodlanmaz; kaynak kalitesi, .srt altyazı ve .jpg kapak aynı adla kopyalanır.</p>
         </div>
       ) : null}
+
+      {result.campaignInfo ? (() => {
+        const camp = result.campaignInfo;
+        const okCount = clips.filter((c) => c.campaignRuleCheck?.ok).length;
+        const allOk = okCount === clips.length;
+        return (
+          <section className="desk-card card">
+            <div className="desk-hero">
+              <SafeImg src={camp.bannerUrl || camp.avatarUrl} alt={camp.title} className="desk-banner" fallback={(camp.brand || "K").slice(0, 1).toUpperCase()} />
+              <div className="desk-hero-body">
+                <div className="desk-kicker"><Icon name="spark" size={13} /> KAMPANYA TESLİM MASASI</div>
+                <h2>{camp.title || camp.brand || "Kampanya"}</h2>
+                <div className="desk-owner">
+                  <SafeImg src={camp.avatarUrl} alt={camp.publisherName} className="desk-avatar" fallback={(camp.publisherName || "K").slice(0, 1).toUpperCase()} />
+                  <div>
+                    <strong>{camp.publisherName || camp.organizationName || camp.brand || "Content Rewards"}</strong>
+                    <small>{camp.organization ? `@${camp.organization} · ` : ""}Kampanya sahibi</small>
+                  </div>
+                  <span className={`desk-rule-badge ${allOk ? "ok" : "warn"}`}>
+                    <Icon name={allOk ? "check" : "alert"} size={13} /> {okCount}/{clips.length} klip kurallara uygun
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="desk-grid">
+              <div className="desk-block">
+                <h4><Icon name="link" size={14} /> Nereye gönderilir?</h4>
+                <p>
+                  Klipleri Content Rewards hesabınla <strong>{camp.publisherName || camp.brand || "yayıncı"}</strong> kampanya
+                  sayfasından yükleyebilirsin. Kesit otomatik gönderim yapmaz, şifre saklamaz.
+                </p>
+                <div className="desk-links">
+                  {camp.url ? <button type="button" className="btn tiny primary" onClick={() => onOpenLink?.(camp.url)}><Icon name="external" size={13} /> Kampanyaya git / katıl</button> : null}
+                  {camp.publisherUrl ? <button type="button" className="btn tiny subtle" onClick={() => onOpenLink?.(camp.publisherUrl)}><Icon name="user" size={13} /> Yayıncı profili</button> : null}
+                  <button type="button" className="btn tiny subtle" onClick={onKit} disabled={kitBusy}><Icon name="folder" size={13} /> Teslim kitini aç</button>
+                </div>
+                {camp.url ? <code className="desk-url">{camp.url}</code> : null}
+              </div>
+              <div className="desk-block">
+                <h4><Icon name="check" size={14} /> Kampanya kuralları</h4>
+                <div className="desk-rules">
+                  {camp.rateLabel ? <span><b>Oran</b> {camp.rateLabel}</span> : null}
+                  {camp.platforms?.length ? <span><b>Platform</b> {camp.platforms.join(", ")}</span> : null}
+                  {camp.duration ? <span><b>Süre</b> {camp.duration.min}-{camp.duration.max} sn</span> : null}
+                  {camp.hashtags?.length ? <span><b>Hashtag</b> {camp.hashtags.join(" ")}</span> : null}
+                  {camp.keywords?.length ? <span><b>Anahtar kelime</b> {camp.keywords.slice(0, 8).join(", ")}</span> : null}
+                </div>
+                <button type="button" className="btn tiny ghost" onClick={() => onOpenLink?.("https://contentrewards.com/c/campaigns/" + camp.id)} disabled={!camp.id} title="Kuralların güncel hâlini kampanya sayfasında kontrol et">
+                  <Icon name="external" size={13} /> Güncel şartları kontrol et
+                </button>
+              </div>
+            </div>
+          </section>
+        );
+      })() : null}
 
       <div className="result-strip">
         <div className="result-stat">
@@ -295,9 +357,16 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
               </div>
               {clip.hashtags?.length ? (
                 <div className="result-tags">
-                  {clip.hashtags.slice(0, 4).map((tag) => (
-                    <span key={tag}>{tag}</span>
+                  {clip.hashtags.slice(0, 5).map((tag) => (
+                    <span key={tag} className={result.campaignInfo?.hashtags?.some((h) => h.toLocaleLowerCase("tr-TR") === tag.toLocaleLowerCase("tr-TR")) ? "required" : ""}>{tag}</span>
                   ))}
+                </div>
+              ) : null}
+              {clip.description ? <p className="result-desc">{clip.description}</p> : null}
+              {clip.campaignRuleCheck ? (
+                <div className={`clip-rule-check ${clip.campaignRuleCheck.ok ? "ok" : "warn"}`}>
+                  <Icon name={clip.campaignRuleCheck.ok ? "check" : "alert"} size={12} />
+                  <span>{clip.campaignRuleCheck.ok ? "Kampanya kurallarına uygun" : (clip.campaignRuleCheck.notes || []).join(" · ")}</span>
                 </div>
               ) : null}
               <div className="result-buttons">

@@ -11,6 +11,8 @@ const path = require("node:path");
 
 const DISCOVER_URL = "https://contentrewards.com/c/discover/clipping";
 const CAMPAIGN_URL = "https://contentrewards.com/c/campaigns/";
+const PROFILE_URL = "https://contentrewards.com/c/";
+const CDN_BASE = "https://crusercontent.com/";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
 const STOPWORDS = new Set([
@@ -50,6 +52,19 @@ function compact(value) {
   if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}K`;
   return String(Math.round(n));
+}
+
+/* Content Rewards görselleri keşif listesinde tam URL, detayda göreli yol gelir. */
+function cdnUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `${CDN_BASE}${raw.replace(/^\/+/, "")}`;
+}
+
+function profileUrl(handle) {
+  const clean = String(handle || "").trim().replace(/^@/, "");
+  return clean ? `${PROFILE_URL}${encodeURIComponent(clean)}` : "";
 }
 
 function storeFile(userData) {
@@ -329,13 +344,19 @@ function normalizeCampaign(raw, previous, now = Date.now(), prevCampaign = null)
   const duration = parseDurationRange(description);
   const platforms = Array.isArray(raw.platforms) ? raw.platforms.map((p) => String(p).toLowerCase()) : [];
   const url = raw.id ? `${CAMPAIGN_URL}${raw.id}` : "";
+  const organization = String(raw.organizationProfileHandle || "").trim();
+  const organizationName = String(raw.organizationName || brand || "").trim();
 
   return {
     id: String(raw.id || `${brand}-${title}`).slice(0, 120),
     url,
+    submitUrl: url,
     title,
     brand,
-    organization: String(raw.organizationProfileHandle || "").trim(),
+    organization,
+    organizationName,
+    organizationId: String(raw.organizationId || "").trim(),
+    organizationUrl: profileUrl(organization),
     category: String(raw.category || "").trim(),
     description,
     type: String(raw.type || "cpm"),
@@ -347,11 +368,13 @@ function normalizeCampaign(raw, previous, now = Date.now(), prevCampaign = null)
     creatorCount,
     submissionCount,
     requiresApplication: Boolean(raw.requiresApplication),
-    isVerified: Boolean(raw.isVerified),
+    isVerified: Boolean(raw.isVerified || raw.organizationVerified),
     launchedAtMs,
     daysLive: Math.round(daysLive),
-    thumbnail: typeof raw.thumbnail === "string" ? raw.thumbnail : "",
-    avatar: typeof raw.avatar === "string" ? raw.avatar : "",
+    status: String(raw.status || "active"),
+    thumbnail: cdnUrl(raw.bannerUrl || raw.thumbnail),
+    avatar: cdnUrl(raw.logoUrl || raw.avatar),
+    payouts: Array.isArray(raw.payouts) ? raw.payouts : [],
     platforms,
     burnRate,
     burn24h: burn24h !== null ? burn24h : (prevCampaign?.burn24h ?? null),
@@ -503,8 +526,20 @@ async function fetchCampaignDetail(id) {
     const topClips = Array.isArray(metrics.topClips) ? metrics.topClips.slice(0, 12) : [];
     const detail = {
       id: clean,
+      url: `${CAMPAIGN_URL}${clean}`,
       title: String(obj.name || "").trim(),
       description: String(obj.description || "").slice(0, 8000),
+      brand: String(obj.organizationName || "").trim(),
+      organizationName: String(obj.organizationName || "").trim(),
+      organization: String(obj.organizationProfileHandle || "").trim(),
+      organizationUrl: profileUrl(obj.organizationProfileHandle),
+      organizationId: String(obj.organizationId || "").trim(),
+      isVerified: Boolean(obj.organizationVerified),
+      bannerUrl: cdnUrl(obj.bannerUrl || obj.banner),
+      avatarUrl: cdnUrl(obj.organizationLogoSrc || obj.organizationLogoUrl),
+      platforms: Array.isArray(obj.platforms) ? obj.platforms.map((p) => String(p).toLowerCase()) : [],
+      status: String(obj.status || "active"),
+      requiresApplication: Boolean(obj.requiresApplication),
       budgetCents: num(obj.budgetCents, 0),
       cpmMinRateCents: num(obj.cpmMinRateCents, 0),
       cpmMaxRateCents: num(obj.cpmMaxRateCents, 0),
@@ -617,12 +652,23 @@ async function importInput(userData, text) {
         const res = await fetchCampaignDetail(id);
         if (res.ok) raws.push({
           id,
-          title: res.detail.description.split("\n")[0].slice(0, 120) || `Kampanya ${id.slice(0, 8)}`,
+          title: res.detail.title || `Kampanya ${id.slice(0, 8)}`,
           description: res.detail.description,
+          brand: res.detail.brand,
+          organizationName: res.detail.organizationName,
+          organizationProfileHandle: res.detail.organization,
+          organizationId: res.detail.organizationId,
+          organizationVerified: res.detail.isVerified,
+          bannerUrl: res.detail.bannerUrl,
+          logoUrl: res.detail.avatarUrl,
+          platforms: res.detail.platforms,
+          status: res.detail.status,
+          requiresApplication: res.detail.requiresApplication,
           budgetTotalRaw: res.detail.budgetCents / 100,
           availableBudgetRaw: res.detail.budgetCents / 100,
           payoutSortRaw: res.detail.rateCents / 100,
           maxPayoutCents: res.detail.maxPayoutCents,
+          payouts: res.detail.payouts,
           referenceMaterials: res.detail.referenceMaterials,
           topClips: res.detail.topClips,
           sourceLinks: res.detail.sourceLinks || [],
@@ -659,6 +705,20 @@ function mergeDetail(userData, id, detail) {
   const chart = chartBurn(detail.chartPoints, rate || c.ratePer1k);
   const next = {
     ...c,
+    url: detail.url || c.url,
+    submitUrl: detail.url || c.submitUrl || c.url,
+    brand: detail.brand || c.brand,
+    organization: detail.organization || c.organization,
+    organizationName: detail.organizationName || c.organizationName || c.brand,
+    organizationId: detail.organizationId || c.organizationId,
+    organizationUrl: detail.organizationUrl || c.organizationUrl,
+    isVerified: Boolean(c.isVerified || detail.isVerified),
+    thumbnail: detail.bannerUrl || c.thumbnail,
+    avatar: detail.avatarUrl || c.avatar,
+    platforms: (detail.platforms || []).length ? detail.platforms : c.platforms,
+    status: detail.status || c.status,
+    requiresApplication: Boolean(detail.requiresApplication ?? c.requiresApplication),
+    payouts: (detail.payouts || []).length ? detail.payouts : c.payouts,
     description: String(detail.description || c.description).slice(0, 6000),
     ratePer1k: rate || c.ratePer1k,
     rateLabel: rate > 0 ? `$${rate}/1K` : c.rateLabel,

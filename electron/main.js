@@ -497,6 +497,38 @@ ipcMain.handle("project:kit", async (_e, dir) => {
       "Hesaplar: hesaplar.txt",
       "Altyazılar: klipler/klip-XX.srt"
     );
+    const camp = summary.campaign;
+    if (camp?.enabled) {
+      const check = (clip) => {
+        const c = clip.campaignRuleCheck || {};
+        return [
+          `klip-${String(clip.index).padStart(2, "0")}.mp4 · ${Math.round(Number(clip.duration) || 0)} sn · ${c.ok ? "KURALLARA UYGUN" : `KONTROL: ${(c.notes || []).join(" | ")}`}`,
+          `  Başlık: ${clip.title || ""}`,
+          `  Açıklama: ${clip.description || ""}`,
+          `  Hashtag: ${(clip.hashtags || []).join(" ")}`,
+          `  Etiket: ${(clip.tags || []).join(", ")}`,
+        ].join("\n");
+      };
+      fs.writeFileSync(path.join(folder, "KAMPANYA-TESLIM.txt"), [
+        "KESİT — KAMPANYA TESLİM KİTİ",
+        "",
+        `Kampanya: ${camp.title || camp.brand || "—"}`,
+        `Marka / yayıncı: ${camp.publisherName || camp.brand || "—"}${camp.publisherUrl ? ` (${camp.publisherUrl})` : ""}`,
+        `Kampanya sayfası (katılım / gönderim): ${camp.url || "—"}`,
+        `Oran: ${camp.rateLabel || "—"} · Platformlar: ${(camp.platforms || []).join(", ") || "—"}`,
+        camp.duration ? `Süre kuralı: ${camp.duration.min}-${camp.duration.max} sn` : "",
+        `Zorunlu hashtag'ler: ${(camp.hashtags || []).join(" ") || "—"}`,
+        `Anahtar kelimeler: ${(camp.keywords || []).join(", ") || "—"}`,
+        "",
+        "NE ZAMAN GÖNDERİLİR?",
+        "Klipleri Content Rewards'a giriş yaparak yukarıdaki kampanya sayfasından yükleyin;",
+        "Kesit hesap bilgisi saklamaz ve otomatik yayın yapmaz. Kuralların son hâli için kampanya sayfasını kontrol edin.",
+        "",
+        "KLİPLER VE KURAL KONTROLÜ",
+        ...clips.map(check),
+      ].filter((line) => line !== "").join("\n") + "\n", "utf8");
+      lines.push("", "Kampanya teslim kiti: KAMPANYA-TESLIM.txt");
+    }
     fs.writeFileSync(path.join(folder, "README.txt"), `${lines.join("\n")}\n`, "utf8");
     return { ok: true, folder, count: clips.length };
   } catch (error) {
@@ -904,6 +936,17 @@ ipcMain.handle("shell:open", (_e, file) => {
   if (file && fs.existsSync(file)) shell.openPath(file);
 });
 
+ipcMain.handle("shell:open-link", async (_e, url) => {
+  try {
+    const u = new URL(String(url || ""));
+    if (!/^https?:$/.test(u.protocol)) return { ok: false };
+    await shell.openExternal(u.toString());
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
 function startRun(payload, origin = "manual") {
   if (lastRun && lastRun.running) {
     return { ok: false, message: "Zaten çalışan bir iş var. Önce durdurun." };
@@ -921,6 +964,7 @@ function startRun(payload, origin = "manual") {
         date: new Date().toISOString(),
         status: "ready",
         origin,
+        campaign: event.campaignInfo || null,
       });
     }
     if (win && !win.isDestroyed()) {
@@ -1105,7 +1149,7 @@ ipcMain.handle("campaigns:clear", async () => campaigns.clear(userDataDir()));
 ipcMain.handle("campaigns:start", async (_e, payload) => {
   const url = String(payload?.url || "").trim();
   if (!/^https?:\/\//i.test(url)) return { ok: false, message: "Geçerli bir kaynak bağlantısı gir." };
-  return startRun({ ...payload, url }, "campaign");
+  return startRun({ ...payload, campaignInfo: payload?.campaignInfo || null, url }, "campaign");
 });
 
 ipcMain.handle("model:install", async (_e, model) => {
