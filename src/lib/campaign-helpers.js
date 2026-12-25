@@ -138,6 +138,37 @@ export function campaignRulesFrom(campaign, detail) {
   };
 }
 
+/* electron/lib/campaign-rules.js checkClipRules ile aynı yerel kontrol (editörde canlı kullanılır). */
+export function checkClipRules(clip, rules) {
+  if (!rules?.enabled) return { enabled: false, ok: true, notes: [], missingHashtags: [], missingKeywords: [] };
+  const keyOf = (v) => String(v || "").trim().toLocaleLowerCase("tr-TR").replace(/^#+/, "");
+  const tags = (Array.isArray(clip?.hashtags) ? clip.hashtags : String(clip?.hashtags || "").split(/[\s,;]+/))
+    .map((t) => "#" + String(t || "").trim().replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, ""))
+    .filter((t) => t.length > 1);
+  const tagKeys = new Set(tags.map(keyOf));
+  const missingHashtags = (rules.hashtags || []).filter((t) => !tagKeys.has(keyOf(t)));
+  const text = `${clip?.title || ""} ${clip?.description || ""}`.toLocaleLowerCase("tr-TR");
+  const missingKeywords = (rules.keywords || []).filter((k) => !text.includes(String(k).toLocaleLowerCase("tr-TR")));
+  const dur = Number(clip?.duration ?? ((Number(clip?.end) || 0) - (Number(clip?.start) || 0)));
+  let durationOk = null;
+  if (rules.duration) durationOk = dur >= Math.max(5, rules.duration.min - 2) && dur <= rules.duration.max + 2;
+  const notes = [];
+  if (missingHashtags.length) notes.push(`Eksik hashtag: ${missingHashtags.join(" ")}`);
+  if (missingKeywords.length) notes.push(`Eksik kelime: ${missingKeywords.slice(0, 4).join(", ")}`);
+  if (durationOk === false) notes.push(`Süre ${Math.round(dur)} sn; kural ${rules.duration.min}-${rules.duration.max} sn`);
+  if (!clip?.title || !clip?.description) notes.push("Başlık/açıklama eksik");
+  return {
+    enabled: true,
+    ok: notes.length === 0,
+    durationOk,
+    hashtagsOk: missingHashtags.length === 0,
+    keywordsOk: missingKeywords.length === 0,
+    missingHashtags,
+    missingKeywords,
+    notes,
+  };
+}
+
 export function campaignInfoFrom(campaign, detail) {
   const dest = campaignDestination(campaign, detail);
   return {

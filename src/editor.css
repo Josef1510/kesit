@@ -643,3 +643,15 @@
     max-width: 40vw;
   }
 }
+
+/* v0.9.4: editörde canlı kampanya kural kontrolü */
+.ed-rule-check {
+  margin: 10px 0 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line);
+}
+.ed-rule-check.ok { border-color: rgba(88,224,165,0.3); background: rgba(88,224,165,0.06); }
+.ed-rule-check.warn { border-color: rgba(255,190,92,0.38); background: rgba(255,190,92,0.06); }
+.ed-rule-check-head { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.ed-rule-check.ok .ed-rule-check-head { color: #9be8c6; }
+.ed-rule-check.warn .ed-rule-check-head { color: #ffcf8a; }
+.ed-rule-check-head small { margin-left: auto; color: var(--muted); font-size: 10.5px; }
+.ed-rule-check-body { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; color: var(--text-soft); font-size: 11.5px; }

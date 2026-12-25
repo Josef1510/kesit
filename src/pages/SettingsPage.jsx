@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Icon from "../lib/icons.jsx";
 import { COOKIE_BROWSERS, ENCODERS, LANGUAGES, MODELS, SUPPORT_HANDLE, SUPPORT_LINKS } from "../lib/constants.js";
 import { shortName } from "../lib/format.js";
@@ -7,6 +7,7 @@ const TABS = [
   { id: "start", label: "Başlangıç", icon: "zap" },
   { id: "models", label: "Konuşma modelleri", icon: "cpu" },
   { id: "advanced", label: "Gelişmiş", icon: "settings" },
+  { id: "data", label: "Verilerim", icon: "folder" },
   { id: "pro", label: "Pro", icon: "spark" },
 ];
 
@@ -25,8 +26,90 @@ function Check({ ok, title, detail, warn }) {
   );
 }
 
+function fmtBytes(n) {
+  const v = Number(n) || 0;
+  if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(2)} MB`;
+  if (v >= 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${v} B`;
+}
+
+function DataPanel({ info, onRestore }) {
+  const [stats, setStats] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+
+  const load = async () => {
+    try { setStats(await window.kesit?.dataStats?.()); } catch { /* yoksay */ }
+  };
+  useEffect(() => { load(); }, []);
+
+  const run = async (kind) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      let res;
+      if (kind === "backup") res = await window.kesit?.dataBackup?.();
+      if (kind === "restore") {
+        const ok = window.confirm("Yedekteki kayıtlar mevcut yerel verilerin üzerine yazılacak. Mevcut durum otomatik olarak yedeklenir. Devam edilsin mi?");
+        if (!ok) return;
+        res = await window.kesit?.dataRestore?.();
+      }
+      if (res?.canceled) return;
+      if (res?.ok) {
+        setMessage(kind === "backup"
+          ? `Yedek kaydedildi: ${res.file} (${res.count} kayıt)`
+          : `Geri yüklendi: ${res.restored.join(", ")} · güvenlik kopyası: ${res.backupDir}`);
+        await load();
+        if (kind === "restore") await onRestore?.();
+      } else if (res) {
+        setMessage(res.message || "İşlem tamamlanamadı.");
+      }
+    } catch (error) {
+      setMessage(error?.message || String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card">
+      <div className="panel-head">
+        <h3><Icon name="folder" size={16} /> Verilerim · yedek ve geri yükle</h3>
+        <button type="button" className="btn tiny ghost" onClick={load}><Icon name="refresh" size={13} /> Yenile</button>
+      </div>
+      <p className="panel-copy">
+        Tüm ayarlar, kampanya kayıtları, favoriler ve teslim geçmişi yalnızca bu bilgisayardaki
+        <code> %APPDATA%\Kesit </code> klasöründe tutulur. Yedek alıp başka bir bilgisayarda geri yükleyebilirsin;
+        geri yüklemeden önce mevcut verilerin otomatik olarak güvenlik kopyasına alınır.
+      </p>
+      <div className="data-actions">
+        <button type="button" className="btn primary" onClick={() => run("backup")} disabled={busy}>
+          <Icon name="download" size={14} /> JSON yedek al
+        </button>
+        <button type="button" className="btn subtle" onClick={() => run("restore")} disabled={busy}>
+          <Icon name="upload" size={14} /> Yedekten geri yükle
+        </button>
+        <button type="button" className="btn ghost" onClick={() => window.kesit?.dataOpenFolder?.()}>
+          <Icon name="folder" size={14} /> Veri klasörünü aç
+        </button>
+      </div>
+      {message ? <p className="data-message">{message}</p> : null}
+      <div className="kv-list">
+        {(stats?.files || []).map((f) => (
+          <div key={f.name}>
+            <span>{f.label} <small>({f.name})</small></span>
+            <b>{f.exists ? `${fmtBytes(f.bytes)}${f.count !== null ? ` · ${f.count} kayıt` : ""}` : "henüz yok"}</b>
+          </div>
+        ))}
+        <div><span>Toplam</span><b>{fmtBytes(stats?.totalBytes || 0)}</b></div>
+        <div><span>Konum</span><b title={stats?.dataDir || info?.dataDir}>{shortName(stats?.dataDir || info?.dataDir || "—", 64)}</b></div>
+      </div>
+    </section>
+  );
+}
+
 export default function SettingsPage({
-  settings, update, env, tool, toolBusy, toolPct, onInstallTool, onPickFolder, onReset, onCheckEnv, info,
+  settings, update, env, tool, toolBusy, toolPct, onInstallTool, onPickFolder, onReset, onCheckEnv, onRestore, info,
 }) {
   const [tab, setTab] = useState("start");
   const [updateInfo, setUpdateInfo] = useState(null);
@@ -593,6 +676,12 @@ export default function SettingsPage({
               <Icon name="refresh" size={14} /> Varsayılanlara dön
             </button>
           </section>
+        </div>
+      ) : null}
+
+      {tab === "data" ? (
+        <div className="settings-pane">
+          <DataPanel info={info} onRestore={onRestore} />
         </div>
       ) : null}
 

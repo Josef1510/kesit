@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import Icon from "../lib/icons.jsx";
 import { AGENT_INFO, EXPORT_PRESETS } from "../lib/constants.js";
 import { fmtDuration, fmtSize, shortName } from "../lib/format.js";
+import { campaignRulesFrom, checkClipRules } from "../lib/campaign-helpers.js";
 
 function clipCopyText(clip) {
   return [clip.title, "", clip.description || "", "", (clip.hashtags || []).join(" ")]
@@ -17,7 +18,7 @@ function SafeImg({ src, alt, className = "", fallback = "K" }) {
   return <img className={className} src={src} alt={alt || ""} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
-export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace, onOpenLink, onFixRules, onDeliveryStatus }) {
+export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace, onOpenLink, onFixRules, onDeliveryStatus, onDeliveryNote }) {
   const clips = useMemo(
     () => [...(result.clips || [])].sort((a, b) => (b.score || 0) - (a.score || 0)),
     [result.clips]
@@ -33,6 +34,21 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
   const [exportPreset, setExportPreset] = useState(settings?.exportPreset || "tiktok");
   const [template, setTemplate] = useState(settings?.fileNameTemplate || "{platform}-{index}-{title}");
   const [exportOpen, setExportOpen] = useState(false);
+  const [deliveryNote, setDeliveryNote] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    setDeliveryNote("");
+    if (!result.projectDir || !onDeliveryNote) return undefined;
+    (async () => {
+      try {
+        const res = await window.kesit?.submissionsList?.();
+        const found = (res?.items || []).find((x) => x.projectDir === result.projectDir);
+        if (alive && found?.note) setDeliveryNote(found.note);
+      } catch { /* yerel not okunamadı */ }
+    })();
+    return () => { alive = false; };
+  }, [result.projectDir, onDeliveryNote]);
 
   const applyBulk = async () => {
     if (!onBulkReplace || !bulkFind.trim()) return;
@@ -225,9 +241,21 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
 
       {result.campaignInfo ? (() => {
         const camp = result.campaignInfo;
-        const okCount = clips.filter((c) => c.campaignRuleCheck?.ok).length;
+        const rules = { ...campaignRulesFrom(camp, null), enabled: true };
+        const ruleChecks = clips.map((c) => (c.campaignRuleCheck?.enabled ? c.campaignRuleCheck : checkClipRules(c, rules)));
+        const okCount = ruleChecks.filter((c) => c.ok).length;
         const allOk = okCount === clips.length;
         const badCount = clips.length - okCount;
+        const textCount = clips.filter((c) => c.title && c.description && (c.hashtags || []).length).length;
+        const srtCount = clips.filter((c) => c.srt || c.captions === false).length;
+        const coverCount = clips.filter((c) => (Number.isFinite(Number(c.coverTime)) && c.coverTime !== null) || c.coverTitle || c.thumbMeta).length;
+        const checks = [
+          { ok: allOk, label: "Kampanya kuralları (hashtag, kelime, süre)", detail: `${okCount}/${clips.length} klip` },
+          { ok: textCount === clips.length, label: "Başlık, açıklama ve hashtag", detail: `${textCount}/${clips.length} klip` },
+          { ok: srtCount === clips.length, label: "Altyazı (.srt)", detail: `${srtCount}/${clips.length} klip` },
+          { ok: coverCount > 0, label: "Kapak görseli", detail: `${coverCount}/${clips.length} klip` },
+          { ok: Boolean(camp.url), label: "Hedef bağlantı", detail: camp.url ? "var" : "eksik" },
+        ];
         const isExternal = camp.id?.startsWith("ad-") || Boolean(camp.sourceProvider && camp.sourceProvider !== "contentrewards");
         return (
           <section className="desk-card card">
@@ -287,6 +315,31 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
                 </button>
               </div>
             </div>
+            <div className="desk-checks">
+              <b><Icon name="check" size={14} /> Teslim öncesi kontrol listesi</b>
+              <div className="desk-check-list">
+                {checks.map((item) => (
+                  <span key={item.label} className={`desk-check ${item.ok ? "ok" : "warn"}`}>
+                    <Icon name={item.ok ? "check" : "alert"} size={13} />
+                    <span>{item.label}</span>
+                    <small>{item.detail}</small>
+                  </span>
+                ))}
+              </div>
+            </div>
+            {onDeliveryNote ? (
+              <div className="desk-note-row">
+                <input
+                  value={deliveryNote}
+                  onChange={(e) => setDeliveryNote(e.target.value)}
+                  placeholder="Teslim notu (örn: TikTok'a gönderildi, link …) — yalnızca bu bilgisayarda saklanır"
+                  maxLength={500}
+                />
+                <button type="button" className="btn tiny subtle" onClick={() => onDeliveryNote(deliveryNote.trim())}>
+                  <Icon name="file" size={13} /> Notu kaydet
+                </button>
+              </div>
+            ) : null}
           </section>
         );
       })() : null}

@@ -23,6 +23,7 @@ const DEFAULT_FILTERS = {
   favoritesOnly: false,
   platform: "",
   category: "",
+  source: "",
 };
 
 const SORTS = [
@@ -74,10 +75,30 @@ function scoreOf(c) {
   return Math.round(clamp(rate + views + burn + comp + days + bonus, 0, 100));
 }
 
+const SOURCE_KINDS = [
+  { value: "", label: "Tüm kaynaklar" },
+  { value: "ad-link", label: "Reklam / bağlantı" },
+  { value: "whop", label: "Whop" },
+  { value: "cr-link", label: "Content Rewards linki" },
+  { value: "web", label: "Diğer web sayfası" },
+  { value: "brief", label: "Brief metni" },
+  { value: "discover", label: "Tarama kaydı" },
+];
+
+function sourceKindOf(c) {
+  if (c.sourceType !== "ad-link") return "discover";
+  const provider = c.sourceProvider || "web";
+  if (provider === "whop") return "whop";
+  if (provider === "contentrewards") return "cr-link";
+  if (provider === "metin") return "brief";
+  return "web";
+}
+
 function applyFilters(list, f) {
   const q = String(f.search || "").trim().toLocaleLowerCase("tr-TR");
   const out = (list || []).filter((c) => {
     if (q && !`${c.title} ${c.brand} ${c.description} ${c.category}`.toLocaleLowerCase("tr-TR").includes(q)) return false;
+    if (f.source && sourceKindOf(c) !== f.source) return false;
     if (f.minRate && c.ratePer1k < num(f.minRate)) return false;
     if (f.maxMinViews && c.minViewsToPayout !== null && c.minViewsToPayout !== undefined && c.minViewsToPayout > num(f.maxMinViews)) return false;
     if (f.minMaxPayout && c.maxPayout !== null && c.maxPayout !== undefined && c.maxPayout < num(f.minMaxPayout)) return false;
@@ -141,6 +162,56 @@ function Stat({ label, value, hint }) {
   );
 }
 
+function SubmissionRow({ item, onUpdate, onRemove, onReveal }) {
+  const [note, setNote] = useState(item.note || "");
+  const [noteOpen, setNoteOpen] = useState(false);
+  useEffect(() => setNote(item.note || ""), [item.note]);
+  return (
+    <div className={`submission-row ${item.status === "teslim-edildi" ? "done" : ""}`}>
+      <SafeImg src={item.bannerUrl || item.avatarUrl} alt={item.campaignTitle} className="submission-thumb" fallback="K" />
+      <div className="submission-info">
+        <strong>{item.campaignTitle}</strong>
+        <small>{item.publisherName || "Kampanya sahibi"} · {item.clipCount} klip · {item.okCount}/{item.clipCount} kural uygun</small>
+        <small>{new Date(item.createdAt || Date.now()).toLocaleString("tr-TR")}{item.submittedAt ? ` · teslim: ${new Date(item.submittedAt).toLocaleString("tr-TR")}` : ""}</small>
+        {item.note ? <p className="submission-note">{item.note}</p> : null}
+        {noteOpen ? (
+          <div className="submission-note-edit">
+            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Kişisel not (örn: hangi platforma gönderildi)" maxLength={500} />
+            <button type="button" className="btn tiny primary" onClick={() => { onUpdate(item, { note: note.trim() }); setNoteOpen(false); }}>Kaydet</button>
+            <button type="button" className="btn tiny ghost" onClick={() => { setNote(item.note || ""); setNoteOpen(false); }}>Vazgeç</button>
+          </div>
+        ) : null}
+      </div>
+      <div className="submission-actions">
+        {item.campaignUrl ? (
+          <button type="button" className="btn tiny subtle" onClick={() => openLink(item.campaignUrl)}>
+            <Icon name="external" size={12} /> Kampanya
+          </button>
+        ) : null}
+        {item.projectDir ? (
+          <button type="button" className="btn tiny ghost" onClick={() => onReveal(item.projectDir)}>
+            <Icon name="folder" size={12} /> Klasör
+          </button>
+        ) : null}
+        <button type="button" className="btn tiny ghost" onClick={() => setNoteOpen((v) => !v)}>
+          <Icon name="file" size={12} /> Not
+        </button>
+        <button
+          type="button"
+          className={`btn tiny ${item.status === "teslim-edildi" ? "subtle" : "primary"}`}
+          onClick={() => onUpdate(item, { status: item.status === "teslim-edildi" ? "hazir" : "teslim-edildi" })}
+        >
+          <Icon name={item.status === "teslim-edildi" ? "undo" : "check"} size={12} />
+          {item.status === "teslim-edildi" ? "Geri al" : "Teslim ettim"}
+        </button>
+        <button type="button" className="icon-btn danger" onClick={() => onRemove(item)} title="Kaydı sil">
+          <Icon name="trash" size={13} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function Campaigns({ onProduce, onApplySettings, onNotify, runBusy }) {
   const [items, setItems] = useState([]);
   const [updatedAt, setUpdatedAt] = useState(null);
@@ -153,6 +224,11 @@ export default function Campaigns({ onProduce, onApplySettings, onNotify, runBus
   const [detail, setDetail] = useState(null);
   const [detailBusy, setDetailBusy] = useState(false);
   const [sourceUrl, setSourceUrl] = useState("");
+  const [localVideo, setLocalVideo] = useState(null);
+  const [localVideoBusy, setLocalVideoBusy] = useState(false);
+  const [rereadBusy, setRereadBusy] = useState(false);
+  const [rereadInfo, setRereadInfo] = useState(null);
+  const [submissionFilter, setSubmissionFilter] = useState("all");
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [adLink, setAdLink] = useState("");
@@ -272,6 +348,8 @@ Kaynak: ${plan.sourceUrl || "-"}`;
         setSelectedId(first.id);
         setDetail(null);
         setSourceUrl("");
+        setLocalVideo(null);
+        setRereadInfo(null);
       }
       setAdLink("");
       onNotify?.(`${res.count} bağlantı okundu; kurallar ve görseller kayda alındı.`);
@@ -333,10 +411,60 @@ Kaynak: ${plan.sourceUrl || "-"}`;
     }
   };
 
+  const pickLocalVideo = async () => {
+    setError("");
+    setLocalVideoBusy(true);
+    try {
+      const file = await api?.pickVideo?.();
+      if (!file) return;
+      let duration = 0;
+      try { duration = Number((await api?.probe?.(file))?.duration) || 0; } catch { /* süre opsiyonel */ }
+      setLocalVideo({ path: file, name: String(file).split(/[\\/]/).pop() || "Yerel video", duration });
+      setSourceUrl("");
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setLocalVideoBusy(false);
+    }
+  };
+
+  const rereadRules = async (campaign) => {
+    if (!campaign) return;
+    setRereadBusy(true);
+    setError("");
+    setRereadInfo(null);
+    try {
+      const res = await api?.campaignsReread?.(campaign.id);
+      if (!res?.ok) throw new Error(res?.message || "Kurallar yeniden okunamadı.");
+      setItems((prev) => prev.map((c) => (c.id === res.campaign.id ? res.campaign : c)));
+      setRereadInfo(res);
+      onNotify?.(res.message || "Kurallar yeniden okundu.");
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setRereadBusy(false);
+    }
+  };
+
+  const exportSubmissionsCsv = async () => {
+    try {
+      const res = await api?.submissionsCsv?.();
+      if (!res?.ok) {
+        if (!res?.canceled) setError(res?.message || "CSV oluşturulamadı.");
+        return;
+      }
+      onNotify?.(`${res.count} teslim kaydı CSV olarak kaydedildi.`);
+    } catch (err) {
+      setError(err.message || String(err));
+    }
+  };
+
   const openCampaign = async (campaign) => {
     setSelectedId(campaign.id);
     setDetail(null);
     setSourceUrl("");
+    setLocalVideo(null);
+    setRereadInfo(null);
     if (campaign.sourceType === "ad-link" && campaign.sourceProvider !== "contentrewards") {
       setDetailBusy(false);
       return;
@@ -357,23 +485,31 @@ Kaynak: ${plan.sourceUrl || "-"}`;
     }
   };
 
-  const produce = async (campaign, applyOnly = false, sourceOverride = "") => {
+  const produce = async (campaign, applyOnly = false, sourceOverride = "", localOverride = null) => {
     const activeDetail = selected?.id === campaign.id ? detail : null;
     const links = activeDetail?.sourceLinks || campaign.sourceLinks || [];
-    const url = (sourceOverride || sourceUrl || links[0] || "").trim();
-    if (!url) {
-      setError("Klip üretmek için bir kaynak video bağlantısı seç veya yapıştır.");
+    const file = localOverride === null ? localVideo : localOverride;
+    const url = file ? "" : (sourceOverride || sourceUrl || links[0] || "").trim();
+    if (!url && !file?.path) {
+      setError("Klip üretmek için yerel bir video seç veya kaynak video bağlantısı yapıştır.");
       return;
     }
     setError("");
-    if (sourceOverride) setSourceUrl(sourceOverride);
+    if (sourceOverride && !file) setSourceUrl(sourceOverride);
+    const payload = {
+      campaign,
+      detail: activeDetail,
+      sourceUrl: url,
+      sourcePath: file?.path || "",
+      sourceName: file?.name || "",
+    };
     if (applyOnly) {
-      await onApplySettings?.({ campaign, detail: activeDetail, sourceUrl: url });
+      await onApplySettings?.(payload);
       return;
     }
     setBusy(true);
     try {
-      await onProduce?.({ campaign, detail: activeDetail, sourceUrl: url });
+      await onProduce?.(payload);
     } catch (err) {
       setError(err.message || String(err));
     } finally {
@@ -467,49 +603,38 @@ Kaynak: ${plan.sourceUrl || "-"}`;
         <section className="card panel camp-submissions">
           <div className="panel-head">
             <h3><Icon name="clock" size={16} /> Yerel teslim geçmişi</h3>
-            <button type="button" className="icon-btn" onClick={() => setShowSubmissions(false)} aria-label="Kapat"><Icon name="x" size={15} /></button>
+            <div className="camp-filter-head-actions">
+              <button type="button" className="btn tiny subtle" onClick={exportSubmissionsCsv} disabled={!submissions.length} title="Teslim geçmişini CSV dosyasına kaydet">
+                <Icon name="download" size={12} /> CSV
+              </button>
+              <button type="button" className="icon-btn" onClick={() => setShowSubmissions(false)} aria-label="Kapat"><Icon name="x" size={15} /></button>
+            </div>
           </div>
           <p className="panel-copy">
             Teslim kiti hazırlandığında kayıt otomatik eklenir. Kesit otomatik yükleme yapmaz;
             “Teslim ettim” işaretini sen koyarsın. Kayıtlar yalnızca bu bilgisayardadır.
           </p>
           {submissions.length ? (
-            <div className="submission-list">
-              {submissions.map((item) => (
-                <div className={`submission-row ${item.status === "teslim-edildi" ? "done" : ""}`} key={item.id}>
-                  <SafeImg src={item.bannerUrl || item.avatarUrl} alt={item.campaignTitle} className="submission-thumb" fallback="K" />
-                  <div className="submission-info">
-                    <strong>{item.campaignTitle}</strong>
-                    <small>{item.publisherName || "Kampanya sahibi"} · {item.clipCount} klip · {item.okCount}/{item.clipCount} kural uygun</small>
-                    <small>{new Date(item.createdAt || Date.now()).toLocaleString("tr-TR")}{item.submittedAt ? ` · teslim: ${new Date(item.submittedAt).toLocaleString("tr-TR")}` : ""}</small>
-                    {item.note ? <p className="submission-note">{item.note}</p> : null}
-                  </div>
-                  <div className="submission-actions">
-                    {item.campaignUrl ? (
-                      <button type="button" className="btn tiny subtle" onClick={() => openLink(item.campaignUrl)}>
-                        <Icon name="external" size={12} /> Kampanya
-                      </button>
-                    ) : null}
-                    {item.projectDir ? (
-                      <button type="button" className="btn tiny ghost" onClick={() => api?.reveal(item.projectDir)}>
-                        <Icon name="folder" size={12} /> Klasör
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className={`btn tiny ${item.status === "teslim-edildi" ? "subtle" : "primary"}`}
-                      onClick={() => updateSubmission(item, { status: item.status === "teslim-edildi" ? "hazir" : "teslim-edildi" })}
-                    >
-                      <Icon name={item.status === "teslim-edildi" ? "undo" : "check"} size={12} />
-                      {item.status === "teslim-edildi" ? "Geri al" : "Teslim ettim"}
-                    </button>
-                    <button type="button" className="icon-btn danger" onClick={() => removeSubmission(item)} title="Kaydı sil">
-                      <Icon name="trash" size={13} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <>
+              <div className="camp-source-chips">
+                {[
+                  { id: "all", label: `Tümü (${submissions.length})` },
+                  { id: "hazir", label: `Hazır (${submissions.filter((x) => x.status !== "teslim-edildi").length})` },
+                  { id: "teslim-edildi", label: `Teslim edildi (${submissions.filter((x) => x.status === "teslim-edildi").length})` },
+                ].map((opt) => (
+                  <button key={opt.id} type="button" className={`camp-toggle ${submissionFilter === opt.id ? "on" : ""}`} onClick={() => setSubmissionFilter(opt.id)}>
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="submission-list">
+                {submissions
+                  .filter((x) => submissionFilter === "all" || x.status === submissionFilter)
+                  .map((item) => (
+                    <SubmissionRow key={item.id} item={item} onUpdate={updateSubmission} onRemove={removeSubmission} onReveal={(dir) => api?.reveal(dir)} />
+                  ))}
+              </div>
+            </>
           ) : (
             <p className="field-note">Henüz teslim kaydı yok. Bir kampanyadan teslim kiti hazırladığında burada görünür.</p>
           )}
@@ -614,6 +739,13 @@ Kaynak: ${plan.sourceUrl || "-"}`;
           >
             <Icon name="star" size={12} /> Favoriler
           </button>
+          <select
+            value={filters.source}
+            onChange={(e) => setField("source", e.target.value)}
+            title="Kampanya kaynağına göre filtrele"
+          >
+            {SOURCE_KINDS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+          </select>
         </div>
 
         {showFilters ? (
@@ -823,6 +955,17 @@ Kaynak: ${plan.sourceUrl || "-"}`;
               <div className="panel-head">
                 <h3><Icon name="spark" size={16} /> Kampanya detayı</h3>
                 <div className="camp-filter-head-actions">
+                  {(selected.sourceType === "ad-link" || !selected.sourceType) && (selected.url || selected.id) ? (
+                    <button
+                      type="button"
+                      className="btn tiny ghost"
+                      onClick={() => rereadRules(selected)}
+                      disabled={rereadBusy}
+                      title="Kampanya sayfasının herkese açık kurallarını yeniden oku (otomatik tarama yapılmaz)"
+                    >
+                      <Icon name="refresh" size={12} /> {rereadBusy ? "Okunuyor…" : "Kuralları yeniden oku"}
+                    </button>
+                  ) : null}
                   <button type="button" className={`camp-tool-btn ${selected.favorite ? "on" : ""}`} onClick={() => toggleFavorite(selected)} title={selected.favorite ? "Favorilerden çıkar" : "Favorilere ekle"}>
                     <Icon name="star" size={14} />
                   </button>
@@ -882,6 +1025,15 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                       </div>
                       {dest.campaignUrl ? <code className="camp-destination-url">{dest.campaignUrl}</code> : null}
                     </div>
+                    {rereadInfo ? (
+                      <div className="camp-reread-info">
+                        <Icon name={rereadInfo.changes?.length ? "check" : "info"} size={14} />
+                        <div>
+                          <b>{rereadInfo.message}</b>
+                          {rereadInfo.changes?.length ? <small>Değişen alanlar: {rereadInfo.changes.join(", ")}</small> : null}
+                        </div>
+                      </div>
+                    ) : null}
                     {selectedRules && (selectedRules.hashtags.length || selectedRules.keywords.length || selectedRules.duration || selectedRules.captionHint) ? (
                       <div className="camp-rules-read">
                         <div className="camp-rules-read-head"><Icon name="check" size={14} /> <b>Okunan kurallar</b></div>
@@ -911,18 +1063,37 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                 <p>{(detail?.description || selected.description || "Açıklama yok.").slice(0, 2600)}</p>
               </div>
 
+              <div className="camp-local-video">
+                <div className="camp-local-video-head">
+                  <div>
+                    <b><Icon name="folder" size={13} /> Yerel video seç</b>
+                    <small>Bilgisayarındaki bir videoyu bu kampanyanın kurallarıyla kliplenebilirsin; bağlantı gerekmez.</small>
+                  </div>
+                  <button type="button" className="btn tiny subtle" onClick={pickLocalVideo} disabled={localVideoBusy}>
+                    <Icon name="folder" size={12} /> {localVideoBusy ? "Seçiliyor…" : "Video dosyası seç"}
+                  </button>
+                </div>
+                {localVideo ? (
+                  <div className="camp-local-chip" title={localVideo.path}>
+                    <Icon name="check" size={13} />
+                    <span>{localVideo.name}{localVideo.duration ? ` · ${Math.round(localVideo.duration)} sn` : ""}</span>
+                    <button type="button" className="icon-btn" onClick={() => setLocalVideo(null)} title="Yerel videoyu kaldır"><Icon name="x" size={12} /></button>
+                  </div>
+                ) : null}
+              </div>
+
               <div className="field camp-source-field">
-                <label>Kaynak video bağlantısı</label>
+                <label>Kaynak video bağlantısı {localVideo ? "(yerel video seçiliyse kullanılmaz)" : ""}</label>
                 <input
                   value={sourceUrl}
-                  onChange={(e) => setSourceUrl(e.target.value)}
+                  onChange={(e) => { setSourceUrl(e.target.value); if (e.target.value.trim()) setLocalVideo(null); }}
                   placeholder="https://www.youtube.com/watch?v=…"
                   spellCheck={false}
                 />
                 <p className="field-note">
                   {selected.sourceType === "ad-link"
-                    ? "Reklam/kampanya kuralları okundu. Şimdi kliplenecek kaynak videonun bağlantısını yapıştır (reklam sayfası değil)."
-                    : "Kampanya sayfasındaki referans/örnek bağlantılar otomatik listelenir; kendi kaynak videonu da yapıştırabilirsin."}
+                    ? "Reklam/kampanya kuralları okundu. Şimdi yukarıdan yerel video seç veya kliplenecek kaynak videonun bağlantısını yapıştır (reklam sayfası değil)."
+                    : "Kampanya sayfasındaki referans/örnek bağlantılar otomatik listelenir; yerel video da seçebilir veya kendi bağlantını yapıştırabilirsin."}
                 </p>
               </div>
 
@@ -947,7 +1118,7 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                 <button
                   type="button"
                   className="btn primary"
-                  disabled={busy || runBusy || !sourceUrl.trim()}
+                  disabled={busy || runBusy || (!sourceUrl.trim() && !localVideo?.path)}
                   onClick={() => produce(selected)}
                 >
                   <Icon name="play" size={15} /> Kampanya için klip üret
@@ -955,7 +1126,7 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                 <button
                   type="button"
                   className="btn subtle"
-                  disabled={busy || !sourceUrl.trim()}
+                  disabled={busy || (!sourceUrl.trim() && !localVideo?.path)}
                   onClick={() => produce(selected, true)}
                 >
                   <Icon name="settings" size={15} /> Ayarlara uygula

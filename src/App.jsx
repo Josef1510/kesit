@@ -93,6 +93,7 @@ export default function App() {
   const [queue, setQueue] = useState([]);
   const [kitBusy, setKitBusy] = useState(false);
   const [editor, setEditor] = useState(null);
+  const [editorRules, setEditorRules] = useState(null);
   const [editorBusy, setEditorBusy] = useState(false);
   const [sceneModal, setSceneModal] = useState(null);
   const [onboardingReady, setOnboardingReady] = useState(false);
@@ -418,18 +419,32 @@ export default function App() {
   }, [notify, refreshTool]);
 
   /* Kampanya Keşfi: seçilen kampanyanın kurallarını uygula, istenirse doğrudan klip üret. */
-  const prepareCampaign = useCallback(async ({ campaign, detail, sourceUrl }) => {
+  const prepareCampaign = useCallback(async ({ campaign, detail, sourceUrl, sourcePath, sourceName }) => {
     const next = { ...settingsRef.current, ...campaignPatch(campaign, detail) };
     setSettings(next);
     settingsRef.current = next;
     await api.saveSettings(next);
     /* Bağlantıyı çözümlemeden uygula: çevrimdışıyken veya yt-dlp kurulmamışken de
        kampanya kuralları kaydedilir; indirme gerekiyorsa üretim aşamasında yapılır. */
-    return { url: String(sourceUrl || "").trim(), title: campaign?.title || "" };
+    return {
+      url: String(sourceUrl || "").trim(),
+      sourcePath: String(sourcePath || "").trim(),
+      sourceName: String(sourceName || "").trim(),
+      title: campaign?.title || "",
+    };
   }, []);
 
   const applyCampaignSettings = useCallback(async (payload) => {
     const info = await prepareCampaign(payload);
+    if (info.sourcePath) {
+      setSource({
+        kind: "file",
+        path: info.sourcePath,
+        name: info.sourceName,
+        title: info.sourceName,
+        duration: 0,
+      });
+    }
     setPage("clip-settings");
     notify(`Kampanya kuralları uygulandı: ${shortName(payload.campaign.title || info.title, 42)}`);
   }, [notify, prepareCampaign]);
@@ -451,7 +466,8 @@ export default function App() {
     setPage("progress");
     const response = await api.campaignsStart({
       url: info.url || payload.sourceUrl,
-      title: payload.campaign.title || info.title,
+      sourcePath: info.sourcePath || "",
+      title: info.sourcePath ? (info.sourceName || payload.campaign.title || info.title) : (payload.campaign.title || info.title),
       platform: info.platform || null,
       campaignId: payload.campaign.id || null,
       campaignTitle: payload.campaign.title || "",
@@ -976,9 +992,24 @@ export default function App() {
     return response;
   };
 
+  const openEditor = async (clip) => {
+    setEditor(clip);
+    setEditorRules(null);
+    if (!api?.projectRules || !result.projectDir) return;
+    try {
+      const res = await api.projectRules(result.projectDir);
+      if (res?.ok) setEditorRules(res.rules || null);
+    } catch { /* kural bilgisi yoksa canlı kontrol gizlenir */ }
+  };
+
+  const closeEditor = () => {
+    setEditor(null);
+    setEditorRules(null);
+  };
+
   const finishEdit = (updated, meta = {}) => {
     if (!updated) {
-      setEditor(null);
+      closeEditor();
       return;
     }
     setResult((prev) => {
@@ -990,7 +1021,7 @@ export default function App() {
           : [...(prev.clips || []), updated],
       };
     });
-    setEditor(null);
+    closeEditor();
     notify(meta.manual ? "Yeni manuel klip oluşturuldu." : "Klip güncellendi.");
     refreshLibrary();
   };
@@ -1004,6 +1035,48 @@ export default function App() {
   const resetSettings = () => {
     setSettings({ ...DEFAULT_SETTINGS });
     notify("Ayarlar varsayılana döndü.");
+  };
+
+  const deliveryNote = async (note) => {
+    if (!api || !result.projectDir || !result.campaignInfo) return;
+    try {
+      const listRes = await api.submissionsList();
+      const item = (listRes?.items || []).find((x) => x.projectDir === result.projectDir);
+      if (!item) {
+        const camp = result.campaignInfo;
+        const added = await api.submissionsAdd({
+          projectDir: result.projectDir,
+          campaignId: camp.id || "",
+          campaignTitle: camp.title || camp.brand || "Kampanya",
+          campaignUrl: camp.url || "",
+          publisherName: camp.publisherName || camp.brand || "",
+          publisherUrl: camp.publisherUrl || "",
+          bannerUrl: camp.bannerUrl || "",
+          avatarUrl: camp.avatarUrl || "",
+          clipCount: (result.clips || []).length,
+          okCount: (result.clips || []).filter((c) => c.campaignRuleCheck?.ok).length,
+          note,
+        });
+        if (added?.ok) notify("Teslim notu kaydedildi.");
+      } else {
+        const res = await api.submissionsUpdate(item.id, { note });
+        if (res?.ok) notify("Teslim notu kaydedildi.");
+      }
+    } catch (error) {
+      notify(error?.message || "Not kaydedilemedi.", "bad");
+    }
+  };
+
+  const onDataRestore = async () => {
+    try {
+      const next = await api.loadSettings();
+      if (next) {
+        setSettings({ ...DEFAULT_SETTINGS, ...next });
+        settingsRef.current = { ...DEFAULT_SETTINGS, ...next };
+      }
+      refreshLibrary();
+      notify("Yedek geri yüklendi; yerel kayıtlar yenilendi.");
+    } catch { /* yenileme başarısız olsa da yedek yazıldı */ }
   };
 
   const playerList = useMemo(
@@ -1125,7 +1198,8 @@ export default function App() {
               busy={editorBusy}
               setBusy={setEditorBusy}
               sourceDuration={result.sourceDuration || source?.duration || 0}
-              onBack={() => setEditor(null)}
+              rules={editorRules}
+              onBack={closeEditor}
               onDone={finishEdit}
             />
           ) : (
@@ -1194,13 +1268,14 @@ export default function App() {
               onNewVideo={newVideo}
               onProjects={() => setPage("projects")}
               exporting={exporting}
-              onEdit={(clip) => setEditor(clip)}
+              onEdit={openEditor}
               onDelete={deleteClip}
               onManual={manualClip}
               onScenes={openScenes}
               onBulkReplace={bulkReplace}
               onFixRules={fixRules}
               onDeliveryStatus={deliveryStatus}
+              onDeliveryNote={deliveryNote}
             />
           ) : null}
 
@@ -1257,6 +1332,7 @@ export default function App() {
               onPickFolder={pickFolder}
               onReset={resetSettings}
               onCheckEnv={checkEnv}
+              onDataRestore={onDataRestore}
               info={info}
             />
           ) : null}

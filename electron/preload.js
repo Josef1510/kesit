@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld("kesit", {
   deleteClip: (dir, index) => ipcRenderer.invoke("clip:delete", dir, index),
   manualClip: (dir, payload) => ipcRenderer.invoke("clip:manual", dir, payload),
   bulkReplace: (dir, find, replace) => ipcRenderer.invoke("project:bulkReplace", dir, find, replace),
+  projectRules: (dir) => ipcRenderer.invoke("project:rules", dir),
   sceneList: (dir) => ipcRenderer.invoke("scene:list", dir),
   sceneThumbs: (dir, ids) => ipcRenderer.invoke("scene:thumbs", dir, ids),
   sceneRender: (dir, ids, options) => ipcRenderer.invoke("scene:render", dir, ids, options),
@@ -77,6 +78,7 @@ contextBridge.exposeInMainWorld("kesit", {
   campaignsImport: (text) => ipcRenderer.invoke("campaigns:import", text),
   campaignsAdLink: (text) => ipcRenderer.invoke("campaigns:ad-link", text),
   campaignsFavorite: (id, value) => ipcRenderer.invoke("campaigns:favorite", id, value),
+  campaignsReread: (id) => ipcRenderer.invoke("campaigns:reread", id),
   campaignsClear: () => ipcRenderer.invoke("campaigns:clear"),
   campaignsStart: (payload) => ipcRenderer.invoke("campaigns:start", payload),
 
@@ -84,6 +86,12 @@ contextBridge.exposeInMainWorld("kesit", {
   submissionsAdd: (payload) => ipcRenderer.invoke("submissions:add", payload),
   submissionsUpdate: (id, patch) => ipcRenderer.invoke("submissions:update", id, patch),
   submissionsRemove: (id) => ipcRenderer.invoke("submissions:remove", id),
+  submissionsCsv: () => ipcRenderer.invoke("submissions:csv"),
+
+  dataStats: () => ipcRenderer.invoke("data:stats"),
+  dataBackup: () => ipcRenderer.invoke("data:backup"),
+  dataRestore: (file) => ipcRenderer.invoke("data:restore", file),
+  dataOpenFolder: () => ipcRenderer.invoke("data:open-folder"),
 
   reveal: (file) => ipcRenderer.invoke("shell:reveal", file),
   openLink: (url) => ipcRenderer.invoke("shell:open-link", url),

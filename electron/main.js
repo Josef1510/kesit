@@ -12,6 +12,7 @@ const accountsStore = require("./lib/accounts");
 const campaigns = require("./lib/campaigns");
 const adLinks = require("./lib/ad-link");
 const submissions = require("./lib/submissions");
+const dataStore = require("./lib/data");
 const { rulesFromSettings, applyCampaignRules, checkClipRules } = require("./lib/campaign-rules");
 
 const isDev = !!process.env.KESIT_DEV;
@@ -782,6 +783,22 @@ ipcMain.handle("project:load", async (_e, dir) => {
   }
 });
 
+/* Editörde canlı kural kontrolü için projenin kampanya kurallarını döndürür. */
+ipcMain.handle("project:rules", async (_e, dir) => {
+  try {
+    const summaryPath = path.join(dir || "", "proje.json");
+    if (!fs.existsSync(summaryPath)) return { ok: false, message: "Proje klasörü bulunamadı." };
+    const summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    const rules = rulesFromSettings({
+      ...(summary.settings || {}),
+      campaignEnabled: Boolean(summary.campaign?.enabled || summary.settings?.campaignEnabled),
+    }, { ...(summary.campaignInfo || {}), ...(summary.campaign || {}) });
+    return { ok: true, rules, campaign: summary.campaign || null };
+  } catch (error) {
+    return { ok: false, message: error.message || String(error) };
+  }
+});
+
 /* Kampanya kuralı ihlallerini tek tıkla düzelt: eksik başlık/açıklama/hashtag/etiket
    yeniden üretilir; süre aralığı dışındaki klipler gerekiyorsa kural aralığına kırpılır. */
 ipcMain.handle("project:fixRules", async (_e, dir, index = null) => {
@@ -1310,13 +1327,71 @@ ipcMain.handle("submissions:list", async () => submissions.read(userDataDir()));
 ipcMain.handle("submissions:add", async (_e, payload) => submissions.add(userDataDir(), payload || {}));
 ipcMain.handle("submissions:update", async (_e, id, patch) => submissions.update(userDataDir(), id, patch || {}));
 ipcMain.handle("submissions:remove", async (_e, id) => submissions.remove(userDataDir(), id));
+ipcMain.handle("submissions:csv", async () => dataStore.exportCsv(userDataDir()));
+
+ipcMain.handle("data:stats", async () => dataStore.stats(userDataDir()));
+ipcMain.handle("data:backup", async () => dataStore.backup(userDataDir()));
+ipcMain.handle("data:restore", async (_e, file) => dataStore.restore(userDataDir(), file));
+ipcMain.handle("data:open-folder", async () => shell.openPath(userDataDir()));
 
 ipcMain.handle("campaigns:clear", async () => campaigns.clear(userDataDir()));
 
+ipcMain.handle("campaigns:reread", async (_e, id) => {
+  try {
+    const store = campaigns.readStore(userDataDir());
+    const prev = store.campaigns.find((c) => c.id === id);
+    if (!prev) return { ok: false, message: "Kampanya bulunamadı." };
+    const target = prev.url && /^https?:\/\//i.test(prev.url) && prev.sourceType === "ad-link"
+      ? prev.url
+      : (!prev.sourceType || prev.sourceType === "discover") && id
+        ? `https://contentrewards.com/c/campaigns/${id}` : "";
+    if (!target) return { ok: false, message: "Bu kayıt için yeniden okunabilir herkese açık bağlantı yok." };
+    const res = await adLinks.importAdLinks(userDataDir(), target);
+    if (!res.ok) return res;
+    const fresh = campaigns.readStore(userDataDir());
+    const next = fresh.campaigns.find((c) => c.id === id) || fresh.campaigns.find((c) => c.id === res.campaigns?.[0]?.id);
+    if (!next) return { ok: false, message: "Kurallar yeniden okunamadı." };
+    next.favorite = Boolean(prev.favorite);
+    if (prev.sourceType === "discover") {
+      next.sourceType = prev.sourceType;
+      next.sourceProvider = prev.sourceProvider || "contentrewards";
+    }
+    campaigns.writeStore(userDataDir(), fresh);
+    const key = (c) => ({
+      hashtags: (c.hashtags || []).join(" "),
+      keywords: (c.keywords || []).join(", "),
+      duration: c.duration ? `${c.duration.min}-${c.duration.max}` : "",
+      description: String(c.description || "").slice(0, 180),
+    });
+    const before = key(prev);
+    const after = key(next);
+    const changes = Object.keys(before).filter((k) => before[k] !== after[k]);
+    return {
+      ok: true,
+      campaign: next,
+      changes,
+      before,
+      after,
+      message: changes.length ? `Kurallar güncellendi: ${changes.join(", ")}` : "Kurallarda değişiklik yok.",
+    };
+  } catch (error) {
+    return { ok: false, message: error.message || String(error) };
+  }
+});
+
 ipcMain.handle("campaigns:start", async (_e, payload) => {
   const url = String(payload?.url || "").trim();
-  if (!/^https?:\/\//i.test(url)) return { ok: false, message: "Geçerli bir kaynak bağlantısı gir." };
-  return startRun({ ...payload, campaignInfo: payload?.campaignInfo || null, url }, "campaign");
+  const sourcePath = String(payload?.sourcePath || "").trim();
+  if (!url && !sourcePath) return { ok: false, message: "Geçerli bir kaynak bağlantısı veya yerel video seç." };
+  if (url && !/^https?:\/\//i.test(url)) return { ok: false, message: "Geçerli bir kaynak bağlantısı gir." };
+  if (sourcePath && !fs.existsSync(sourcePath)) return { ok: false, message: "Seçilen yerel video bulunamadı." };
+  return startRun({
+    ...payload,
+    campaignInfo: payload?.campaignInfo || null,
+    ...(url ? { url } : { url: undefined }),
+    ...(sourcePath ? { sourcePath } : {}),
+    title: payload?.title || (sourcePath ? path.basename(sourcePath) : ""),
+  }, "campaign");
 });
 
 ipcMain.handle("model:install", async (_e, model) => {

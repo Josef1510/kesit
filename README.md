@@ -49,6 +49,14 @@ benzerdir, görsel tasarım tamamen özgündür.
 > diğer adlar ilgili sahiplerinin ticari markalarıdır. Kesit bu platformlarla
 > bağlı değildir; logolar tanımlama amaçlı özgün geometrik temsillerdir.
 
+## Yeni (v0.9.4) — yerel video seçimi, canlı kural kontrolü, teslim kontrolü, Verilerim ve link filtresi
+
+- **Yerel video seçimi (Önerilen):** Kampanya Keşfi'nde herhangi bir kampanyayı seçip **“Video dosyası seç”** ile bilgisayarındaki bir videoyu doğrudan kliplenebilirsin; kaynak bağlantısı veya indirme gerekmez, kampanya kuralları aynen uygulanır. “Ayarlara uygula” ile kuralları yerel video ve ayarlarına yükleyebilirsin.
+- **Editörde canlı kural kontrolü:** Kampanya modunda klip düzenlerken başlık, açıklama, hashtag ve süre değiştikçe zorunlu hashtag/anahtar kelime/süre ihlalleri anında gösterilir; **“Eksikleri tamamla”** ile tek tıkda giderilir.
+- **Teslim kontrolü + not / CSV:** Kampanya Teslim Masası'na teslim öncesi kontrol listesi (kurallar, başlık/açıklama/hashtag, altyazı, kapak, hedef bağlantı) ve yerel teslim notu eklendi. Teslim geçmişinde durum filtresi, not düzenleme ve **CSV dışa aktarma** var.
+- **Verilerim / yedek paneli:** Ayarlar > **Verilerim** sekmesinde yerel kayıtların boyutu ve sayısı, **JSON yedek al**, **yedekten geri yükle** (önce otomatik güvenlik kopyası) ve veri klasörünü açma. Tümü çevrimdışı, bulutsuz.
+- **Link filtresi ve kuralları yeniden oku:** Filtreler'de kaynak türüne göre ayıklama (reklam/bağlantı, Whop, Content Rewards linki, diğer web, brief, tarama); kampanya detayında **“Kuralları yeniden oku”** ile herkese açık sayfadaki değişiklikler ve favori korunarak güncellenir, değişen alanlar özetlenir. Otomatik tarama yapılmaz.
+
 ## Yeni (v0.9.3) — reklam/kampanya bağlantısı, favoriler, karşılaştırma ve teslim geçmişi
 
 - **Reklam / kampanya bağlantısı oku (Filtreler alanı):** Whop, Content Rewards veya herkese açık herhangi bir tanıtım sayfasının bağlantısını yapıştır; Kesit sayfanın açık içeriğinden kuralları, zorunlu hashtag/anahtar kelimeleri, süre aralığını, banner ve marka logosunu okur, kayda alır ve klip + metadata üretiminde uygular. İstersen doğrudan brief metni de yapıştırabilirsin. Giriş, şifre, API anahtarı, paywall veya özel panel aşılmaz; sayfa kapalıysa açıkça bildirir. Tarama yalnızca bağlantıyı okuduğunda çalışır.
@@ -231,7 +239,7 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```bat
    git init
    git add .
-   git commit -m "Kesit v0.9.3 - Reklam linki, favoriler, karsilastirma, teslim gecmisi"
+   git commit -m "Kesit v0.9.4 - Yerel video, canli kural kontrolu, teslim kontrolu, Verilerim"
    ```
 2. GitHub’da yeni bir **public repository** oluştur, remote ekle ve push et:
    ```bat
@@ -241,10 +249,10 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```
 3. Sürüm etiketi oluştur:
    ```bat
-   git tag v0.9.3
-   git push origin v0.9.3
+   git tag v0.9.4
+   git push origin v0.9.4
    ```
-4. GitHub **Actions > Build Windows Portable** işi `v0.9.3` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.3.exe` **Releases** sayfasına yüklenir.
+4. GitHub **Actions > Build Windows Portable** işi `v0.9.4` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.4.exe` **Releases** sayfasına yüklenir.
    Workflow, `python-runtime/` ve `models/` klasörlerini CI sırasında oluşturur; bu büyük dosyalar repoya eklenmez (`.gitignore`).
    EXE; ffmpeg/ffprobe/yt-dlp, gömülü Python, Whisper modeli, demo videolar ve örnek projeyle birlikte paketlenir.
 5. Kullanıcılar **Releases** sayfasından EXE’yi indirip çift tıklar; kurulum/CMD/API anahtarı gerekmez.

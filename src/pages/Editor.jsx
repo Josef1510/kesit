@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Icon from "../lib/icons.jsx";
+import { checkClipRules } from "../lib/campaign-helpers.js";
 import "../editor.css";
 
 function fmtSec(value) {
@@ -118,7 +119,7 @@ function normalizeEdit(clip, minBound, maxBound) {
   };
 }
 
-export default function Editor({ clip, projectDir, api, onBack, onDone, busy, setBusy, sourceDuration }) {
+export default function Editor({ clip, projectDir, api, onBack, onDone, busy, setBusy, sourceDuration, rules }) {
   const videoRef = useRef(null);
   const timelineRef = useRef(null);
   const words = useMemo(() => (Array.isArray(clip?.words) ? clip.words : []), [clip]);
@@ -179,6 +180,30 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
   }, [clip?.index, clip?.output, minBound, maxBound]);
 
   const duration = Math.max(0, segmentsDuration(edit.segments) / Math.max(0.25, Number(edit.speed) || 1));
+
+  /* Kampanya modunda düzenleme sırasında canlı kural kontrolü (yerel, anında). */
+  const liveCheck = useMemo(() => (rules?.enabled
+    ? checkClipRules({
+      title: edit.title,
+      description: edit.description,
+      hashtags: parseTags(edit.hashtagsText),
+      duration,
+      start: edit.start,
+      end: edit.end,
+    }, rules)
+    : null), [rules, edit.title, edit.description, edit.hashtagsText, duration, edit.start, edit.end]);
+
+  const autoFixRules = () => {
+    if (!liveCheck) return;
+    const extraTags = (liveCheck.missingHashtags || []).map((t) => (String(t).startsWith("#") ? t : `#${t}`));
+    const tags = [...new Set([...parseTags(edit.hashtagsText), ...extraTags])];
+    const missingWords = (liveCheck.missingKeywords || []).slice(0, 6);
+    const description = missingWords.length
+      ? [String(edit.description || "").trim(), missingWords.join(" · ")].filter(Boolean).join(" ").slice(0, 620)
+      : edit.description;
+    applyEdit({ hashtagsText: tags.join(", "), description });
+    setStatus({ kind: "ok", text: "Eksik hashtag ve anahtar kelimeler eklendi; kaydetmek için yeniden render et." });
+  };
   const removedCount = edit.removedWords.length;
   // Map current preview playback (existing rendered file) to source time using ORIGINAL clip segments/speed.
   const originalSegments = normSegments(clip?.segments, 0, Number.MAX_SAFE_INTEGER, baseStart, baseEnd);
@@ -494,6 +519,26 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
       </div>
 
       {status.text ? <p className={`ed-status ${status.kind}`}>{status.text}</p> : null}
+
+      {liveCheck ? (
+        <div className={`ed-rule-check ${liveCheck.ok ? "ok" : "warn"}`}>
+          <span className="ed-rule-check-head">
+            <Icon name={liveCheck.ok ? "check" : "alert"} size={14} />
+            <b>{liveCheck.ok ? "Kampanya kurallarına uygun" : "Kampanya kuralı ihlali"}</b>
+            <small>Canlı kontrol · {Math.round(duration)} sn</small>
+          </span>
+          {!liveCheck.ok ? (
+            <div className="ed-rule-check-body">
+              <span>{liveCheck.notes.join(" · ")}</span>
+              {(liveCheck.missingHashtags?.length || liveCheck.missingKeywords?.length) ? (
+                <button type="button" className="btn tiny primary" onClick={autoFixRules} disabled={busy}>
+                  <Icon name="sparkle" size={12} /> Eksikleri tamamla
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="ed-grid">
         <div className="ed-col ed-col-left">
