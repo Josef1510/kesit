@@ -1481,6 +1481,8 @@ async function runPipeline({ payload, settings, emit }) {
         bannerUrl: campaignInfo?.bannerUrl || "",
         avatarUrl: campaignInfo?.avatarUrl || "",
         rateLabel: campaignInfo?.rateLabel || "",
+        sourceProvider: campaignInfo?.sourceProvider || "",
+        sourceType: campaignInfo?.sourceType || "",
       },
       analysis: {
         sceneCuts: cuts.length,
@@ -1550,6 +1552,8 @@ async function runPipeline({ payload, settings, emit }) {
         duration: campaignRules.duration,
         hashtags: campaignRules.hashtags,
         keywords: campaignRules.keywords,
+        sourceProvider: campaignInfo?.sourceProvider || "",
+        sourceType: campaignInfo?.sourceType || "",
       } : null,
       elapsedMs: Date.now() - overall.started,
     });
@@ -1871,7 +1875,19 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
     thumb: fs.existsSync(thumbFile) ? thumbFile : null,
     subtitle: updated.srt && fs.existsSync(path.join(clipsDir, updated.srt)) ? path.join(clipsDir, updated.srt) : null,
     sizeBytes: fs.existsSync(clipFile) ? fs.statSync(clipFile).size : 0,
+    tags: Array.isArray(updated.tags) ? updated.tags : [],
+    campaignRuleCheck: updated.campaignRuleCheck || null,
   };
+  if (summary.campaign?.enabled) {
+    const rules = rulesFromSettings({ ...(summary.settings || {}), campaignEnabled: true }, {
+      ...(summary.campaignInfo || {}),
+      ...summary.campaign,
+    });
+    applyCampaignRules(updated, rules);
+    applyCampaignRules(resultClip, rules);
+    summary.clips[createNew ? summary.clips.length - 1 : index] = updated;
+    fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+  }
 
   return { ok: true, clip: resultClip, message: `Klip yeniden render edildi (${rendered.duration.toFixed(1)} sn).` };
 }

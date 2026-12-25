@@ -49,6 +49,13 @@ benzerdir, görsel tasarım tamamen özgündür.
 > diğer adlar ilgili sahiplerinin ticari markalarıdır. Kesit bu platformlarla
 > bağlı değildir; logolar tanımlama amaçlı özgün geometrik temsillerdir.
 
+## Yeni (v0.9.3) — reklam/kampanya bağlantısı, favoriler, karşılaştırma ve teslim geçmişi
+
+- **Reklam / kampanya bağlantısı oku (Filtreler alanı):** Whop, Content Rewards veya herkese açık herhangi bir tanıtım sayfasının bağlantısını yapıştır; Kesit sayfanın açık içeriğinden kuralları, zorunlu hashtag/anahtar kelimeleri, süre aralığını, banner ve marka logosunu okur, kayda alır ve klip + metadata üretiminde uygular. İstersen doğrudan brief metni de yapıştırabilirsin. Giriş, şifre, API anahtarı, paywall veya özel panel aşılmaz; sayfa kapalıysa açıkça bildirir. Tarama yalnızca bağlantıyı okuduğunda çalışır.
+- **Favoriler ve karşılaştırma:** kartlardaki yıldızla kampanyaları favorilere ekle, “Sadece favoriler” filtresiyle ayıkla; karşılaştırma düğmesiyle en fazla 4 kampanyayı oran, kalan bütçe, views, yakma, kural, süre ve hashtag açısından yan yana gör.
+- **Yerel teslim geçmişi:** teslim kiti hazırlandığında `%APPDATA%/Kesit/submissions.json` içine kayıt düşer; “Teslim ettim” işaretini sen koyarsın. Kampanya sayfasındaki **Teslim geçmişi** panelinden hedef bağlantıyı açabilir, proje klasörünü görebilir, durumu güncelleyebilir veya kaydı silebilirsin. Otomatik yükleme/gönderim yoktur.
+- **Tek tık kural düzeltme:** Sonuçlar > Kampanya Teslim Masası'nda eksik başlık/açıklama/hashtag/etiketler ve süre ihlali tek tıkla (klip bazlı veya “ihlalleri düzelt” ile tümü) kampanya kuralına göre düzeltilir.
+
 ## Yeni (v0.9.2) — kampanya sağ paneli kaydırma düzeltmesi
 
 - Kampanya Keşfi'nde sağdaki **Kampanya detayı** paneli artık kendi kaydırma alanına sahip: fareyi sağ tarafa getirip tekerlekle indiğinde detay, brief, örnek klipler ve aksiyonların tamamına ulaşılır; sol taraftaki liste de bağımsız kaydırılır. Dar ekranlarda iki panel alt alta akar.
@@ -224,7 +231,7 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```bat
    git init
    git add .
-   git commit -m "Kesit v0.9.2 - Kampanya detay paneli kaydirma duzeltmesi"
+   git commit -m "Kesit v0.9.3 - Reklam linki, favoriler, karsilastirma, teslim gecmisi"
    ```
 2. GitHub’da yeni bir **public repository** oluştur, remote ekle ve push et:
    ```bat
@@ -234,10 +241,10 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```
 3. Sürüm etiketi oluştur:
    ```bat
-   git tag v0.9.2
-   git push origin v0.9.2
+   git tag v0.9.3
+   git push origin v0.9.3
    ```
-4. GitHub **Actions > Build Windows Portable** işi `v0.9.2` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.2.exe` **Releases** sayfasına yüklenir.
+4. GitHub **Actions > Build Windows Portable** işi `v0.9.3` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.3.exe` **Releases** sayfasına yüklenir.
    Workflow, `python-runtime/` ve `models/` klasörlerini CI sırasında oluşturur; bu büyük dosyalar repoya eklenmez (`.gitignore`).
    EXE; ffmpeg/ffprobe/yt-dlp, gömülü Python, Whisper modeli, demo videolar ve örnek projeyle birlikte paketlenir.
 5. Kullanıcılar **Releases** sayfasından EXE’yi indirip çift tıklar; kurulum/CMD/API anahtarı gerekmez.

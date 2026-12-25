@@ -6386,3 +6386,61 @@ input[type="range"]::-moz-range-thumb {
   .camp-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .camp-filter-grid { grid-template-columns: 1fr; }
 }
+
+/* v0.9.3 — reklam bağlantısı, favoriler, karşılaştırma, teslim geçmişi */
+.camp-ad-panel, .camp-submissions, .camp-compare {
+  border-color: rgba(255, 106, 61, 0.24);
+  background: linear-gradient(135deg, rgba(255, 106, 61, 0.05), rgba(90, 169, 255, 0.03)), var(--panel);
+}
+.camp-ad-row { display: flex; gap: 8px; margin-top: 10px; }
+.camp-ad-row input { flex: 1; min-width: 0; }
+.camp-ad-row .btn { white-space: nowrap; }
+.camp-filter-head-actions { display: flex; align-items: center; gap: 6px; }
+.camp-tool-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(12, 12, 16, 0.78); color: #d4d4de;
+  cursor: pointer; transition: 0.15s ease;
+}
+.camp-tool-btn:hover { border-color: rgba(255, 138, 82, 0.55); color: #ffb28d; }
+.camp-tool-btn.on { border-color: rgba(255, 176, 58, 0.65); color: #ffca6a; background: rgba(255, 176, 58, 0.16); }
+.camp-card-tools { position: absolute; top: 8px; right: 8px; display: flex; gap: 5px; z-index: 2; }
+.camp-badge.fav { border-color: rgba(255, 176, 58, 0.35); background: rgba(255, 176, 58, 0.1); color: #ffca6a; }
+.camp-rules-read {
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid rgba(88, 224, 165, 0.25); background: rgba(88, 224, 165, 0.05);
+}
+.camp-rules-read-head { display: flex; align-items: center; gap: 6px; color: #9be8c6; font-size: 11.5px; }
+.camp-rules-read p { margin-top: 6px; color: var(--text-soft); font-size: 11.5px; line-height: 1.45; word-break: break-word; }
+.camp-rules-read small { display: inline-block; min-width: 96px; color: var(--muted); font-size: 10.5px; }
+.camp-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 12px; }
+.camp-compare-col {
+  border: 1px solid var(--line); border-radius: 12px; padding: 10px;
+  background: rgba(255, 255, 255, 0.025); display: flex; flex-direction: column; gap: 7px;
+}
+.camp-compare-media { position: relative; height: 86px; border-radius: 8px; overflow: hidden; background: rgba(255,255,255,0.04); }
+.camp-compare-banner { width: 100%; height: 100%; object-fit: cover; display: block; }
+.camp-compare-media .camp-card-score { top: 6px; left: 6px; font-size: 11px; padding: 2px 6px; }
+.camp-compare-col h4 { font-size: 12.5px; line-height: 1.35; }
+.camp-compare-owner { color: var(--muted); font-size: 10.5px; }
+.camp-compare-list { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.camp-compare-list > div { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; font-size: 11px; }
+.camp-compare-list dt { color: var(--dim); flex: 0 0 auto; }
+.camp-compare-list dd { margin: 0; color: var(--text-soft); text-align: right; word-break: break-word; }
+.camp-compare-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
+.submission-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.submission-row {
+  display: flex; align-items: center; gap: 11px; padding: 9px 10px;
+  border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 255, 255, 0.025);
+}
+.submission-row.done { border-color: rgba(88, 224, 165, 0.3); background: rgba(88, 224, 165, 0.04); }
+.submission-thumb, .submission-thumb.camp-img-fallback {
+  width: 56px; height: 42px; flex: 0 0 56px; border-radius: 7px; object-fit: cover; font-size: 16px;
+}
+.submission-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.submission-info strong { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.submission-info small { color: var(--muted); font-size: 10.8px; }
+.submission-note { margin: 3px 0 0; color: var(--text-soft); font-size: 11px; }
+.submission-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.desk-owner { flex-wrap: wrap; }

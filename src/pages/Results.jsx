@@ -17,7 +17,7 @@ function SafeImg({ src, alt, className = "", fallback = "K" }) {
   return <img className={className} src={src} alt={alt || ""} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
-export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace, onOpenLink }) {
+export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace, onOpenLink, onFixRules, onDeliveryStatus }) {
   const clips = useMemo(
     () => [...(result.clips || [])].sort((a, b) => (b.score || 0) - (a.score || 0)),
     [result.clips]
@@ -227,6 +227,8 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
         const camp = result.campaignInfo;
         const okCount = clips.filter((c) => c.campaignRuleCheck?.ok).length;
         const allOk = okCount === clips.length;
+        const badCount = clips.length - okCount;
+        const isExternal = camp.id?.startsWith("ad-") || Boolean(camp.sourceProvider && camp.sourceProvider !== "contentrewards");
         return (
           <section className="desk-card card">
             <div className="desk-hero">
@@ -243,6 +245,11 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
                   <span className={`desk-rule-badge ${allOk ? "ok" : "warn"}`}>
                     <Icon name={allOk ? "check" : "alert"} size={13} /> {okCount}/{clips.length} klip kurallara uygun
                   </span>
+                  {badCount > 0 && onFixRules ? (
+                    <button type="button" className="btn tiny primary" onClick={() => onFixRules()} title="Eksik başlık/açıklama/hashtag/etiketleri tamamla, süreyi kural aralığına getir">
+                      <Icon name="spark" size={12} /> {badCount} ihlali düzelt
+                    </button>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -250,13 +257,19 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
               <div className="desk-block">
                 <h4><Icon name="link" size={14} /> Nereye gönderilir?</h4>
                 <p>
-                  Klipleri Content Rewards hesabınla <strong>{camp.publisherName || camp.brand || "yayıncı"}</strong> kampanya
-                  sayfasından yükleyebilirsin. Kesit otomatik gönderim yapmaz, şifre saklamaz.
+                  {isExternal ? (
+                    <>Klipleri <strong>{camp.publisherName || camp.brand || "reklam veren"}</strong> bağlantısındaki
+                      güncel katılım şartlarına göre ilgili platformdan gönderebilirsin. Kesit otomatik gönderim yapmaz, şifre saklamaz.</>
+                  ) : (
+                    <>Klipleri Content Rewards hesabınla <strong>{camp.publisherName || camp.brand || "yayıncı"}</strong> kampanya
+                      sayfasından yükleyebilirsin. Kesit otomatik gönderim yapmaz, şifre saklamaz.</>
+                  )}
                 </p>
                 <div className="desk-links">
-                  {camp.url ? <button type="button" className="btn tiny primary" onClick={() => onOpenLink?.(camp.url)}><Icon name="external" size={13} /> Kampanyaya git / katıl</button> : null}
-                  {camp.publisherUrl ? <button type="button" className="btn tiny subtle" onClick={() => onOpenLink?.(camp.publisherUrl)}><Icon name="user" size={13} /> Yayıncı profili</button> : null}
+                  {camp.url ? <button type="button" className="btn tiny primary" onClick={() => onOpenLink?.(camp.url)}><Icon name="external" size={13} /> {isExternal ? "Reklam / kampanya sayfası" : "Kampanyaya git / katıl"}</button> : null}
+                  {camp.publisherUrl && camp.publisherUrl !== camp.url ? <button type="button" className="btn tiny subtle" onClick={() => onOpenLink?.(camp.publisherUrl)}><Icon name="user" size={13} /> Yayıncı profili</button> : null}
                   <button type="button" className="btn tiny subtle" onClick={onKit} disabled={kitBusy}><Icon name="folder" size={13} /> Teslim kitini aç</button>
+                  {onDeliveryStatus ? <button type="button" className="btn tiny ghost" onClick={() => onDeliveryStatus("teslim-edildi")}><Icon name="check" size={13} /> Teslim ettim</button> : null}
                 </div>
                 {camp.url ? <code className="desk-url">{camp.url}</code> : null}
               </div>
@@ -269,7 +282,7 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
                   {camp.hashtags?.length ? <span><b>Hashtag</b> {camp.hashtags.join(" ")}</span> : null}
                   {camp.keywords?.length ? <span><b>Anahtar kelime</b> {camp.keywords.slice(0, 8).join(", ")}</span> : null}
                 </div>
-                <button type="button" className="btn tiny ghost" onClick={() => onOpenLink?.("https://contentrewards.com/c/campaigns/" + camp.id)} disabled={!camp.id} title="Kuralların güncel hâlini kampanya sayfasında kontrol et">
+                <button type="button" className="btn tiny ghost" onClick={() => onOpenLink?.(isExternal ? camp.url : ("https://contentrewards.com/c/campaigns/" + camp.id))} disabled={!(isExternal ? camp.url : camp.id)} title="Kuralların güncel hâlini kampanya sayfasında kontrol et">
                   <Icon name="external" size={13} /> Güncel şartları kontrol et
                 </button>
               </div>
@@ -373,6 +386,16 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
                 <button type="button" className="btn tiny" onClick={() => onOpenClip(clip)}>
                   <Icon name="play" size={13} /> Oynat
                 </button>
+                {clip.campaignRuleCheck && !clip.campaignRuleCheck.ok && onFixRules ? (
+                  <button
+                    type="button"
+                    className="btn tiny primary"
+                    onClick={() => onFixRules(clip.index)}
+                    title="Başlık, açıklama, hashtag, etiket ve süreyi kampanya kuralına göre düzelt"
+                  >
+                    <Icon name="spark" size={13} /> Kuralı düzelt
+                  </button>
+                ) : null}
                 {onEdit ? (
                   <button
                     type="button"

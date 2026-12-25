@@ -10,6 +10,9 @@ const ytdlp = require("./lib/ytdlp");
 const watcher = require("./lib/watcher");
 const accountsStore = require("./lib/accounts");
 const campaigns = require("./lib/campaigns");
+const adLinks = require("./lib/ad-link");
+const submissions = require("./lib/submissions");
+const { rulesFromSettings, applyCampaignRules, checkClipRules } = require("./lib/campaign-rules");
 
 const isDev = !!process.env.KESIT_DEV;
 let win = null;
@@ -521,13 +524,28 @@ ipcMain.handle("project:kit", async (_e, dir) => {
         `Anahtar kelimeler: ${(camp.keywords || []).join(", ") || "—"}`,
         "",
         "NE ZAMAN GÖNDERİLİR?",
-        "Klipleri Content Rewards'a giriş yaparak yukarıdaki kampanya sayfasından yükleyin;",
+        camp.sourceProvider && camp.sourceProvider !== "contentrewards"
+          ? "Klipleri yukarıdaki reklam/kampanya bağlantısındaki güncel şartlara göre ilgili platformdan gönderin;"
+          : "Klipleri Content Rewards'a giriş yaparak yukarıdaki kampanya sayfasından yükleyin;",
         "Kesit hesap bilgisi saklamaz ve otomatik yayın yapmaz. Kuralların son hâli için kampanya sayfasını kontrol edin.",
         "",
         "KLİPLER VE KURAL KONTROLÜ",
         ...clips.map(check),
       ].filter((line) => line !== "").join("\n") + "\n", "utf8");
       lines.push("", "Kampanya teslim kiti: KAMPANYA-TESLIM.txt");
+      const okCount = clips.filter((c) => c.campaignRuleCheck?.ok).length;
+      submissions.add(userDataDir(), {
+        projectDir: dir,
+        campaignId: camp.id || "",
+        campaignTitle: camp.title || camp.brand || "Kampanya",
+        campaignUrl: camp.url || "",
+        publisherName: camp.publisherName || camp.brand || "",
+        publisherUrl: camp.publisherUrl || "",
+        bannerUrl: camp.bannerUrl || "",
+        avatarUrl: camp.avatarUrl || "",
+        clipCount: clips.length,
+        okCount,
+      });
     }
     fs.writeFileSync(path.join(folder, "README.txt"), `${lines.join("\n")}\n`, "utf8");
     return { ok: true, folder, count: clips.length };
@@ -709,6 +727,8 @@ ipcMain.handle("project:load", async (_e, dir) => {
         title: clip.title,
         description: clip.description || "",
         hashtags: clip.hashtags || [],
+        tags: clip.tags || [],
+        campaignRuleCheck: clip.campaignRuleCheck || null,
         altTitles: clip.altTitles || [],
         reasons: clip.reasons || [],
         output,
@@ -732,12 +752,136 @@ ipcMain.handle("project:load", async (_e, dir) => {
       sourcePath: summary.source?.path || "",
       sourceDuration: Number(summary.source?.duration) || 0,
       settings: summary.settings || {},
+      campaignInfo: summary.campaign?.enabled || summary.campaignInfo ? {
+        id: summary.campaignInfo?.id || summary.campaign?.id || "",
+        title: summary.campaignInfo?.title || summary.campaign?.title || "",
+        brand: summary.campaignInfo?.brand || summary.campaign?.brand || "",
+        organization: summary.campaignInfo?.organization || "",
+        organizationName: summary.campaignInfo?.organizationName || summary.campaign?.publisherName || "",
+        organizationUrl: summary.campaignInfo?.organizationUrl || summary.campaign?.publisherUrl || "",
+        publisherName: summary.campaignInfo?.publisherName || summary.campaign?.publisherName || "",
+        publisherUrl: summary.campaignInfo?.publisherUrl || summary.campaign?.publisherUrl || "",
+        url: summary.campaignInfo?.url || summary.campaign?.url || "",
+        bannerUrl: summary.campaignInfo?.bannerUrl || summary.campaign?.bannerUrl || "",
+        avatarUrl: summary.campaignInfo?.avatarUrl || summary.campaign?.avatarUrl || "",
+        rateLabel: summary.campaignInfo?.rateLabel || summary.campaign?.rateLabel || "",
+        platforms: summary.campaignInfo?.platforms || summary.campaign?.platforms || [],
+        description: summary.campaignInfo?.description || "",
+        duration: summary.campaignInfo?.duration || summary.campaign?.duration || null,
+        hashtags: summary.campaignInfo?.hashtags || summary.campaign?.hashtags || [],
+        keywords: summary.campaignInfo?.keywords || summary.campaign?.keywords || [],
+        sourceProvider: summary.campaignInfo?.sourceProvider || summary.campaign?.sourceProvider || "",
+        sourceType: summary.campaignInfo?.sourceType || summary.campaign?.sourceType || "",
+      } : null,
     };
   } catch (error) {
     const message = /JSON/i.test(error.message || "")
       ? "Proje dosyası okunamadı (bozuk olabilir)."
       : error.message;
     return { ok: false, message };
+  }
+});
+
+/* Kampanya kuralı ihlallerini tek tıkla düzelt: eksik başlık/açıklama/hashtag/etiket
+   yeniden üretilir; süre aralığı dışındaki klipler gerekiyorsa kural aralığına kırpılır. */
+ipcMain.handle("project:fixRules", async (_e, dir, index = null) => {
+  try {
+    const summaryPath = path.join(dir || "", "proje.json");
+    if (!fs.existsSync(summaryPath)) return { ok: false, message: "Proje klasörü bulunamadı." };
+    let summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    if (!Array.isArray(summary.clips) || !summary.clips.length) {
+      return { ok: false, message: "Bu projede klip yok." };
+    }
+    const rules = rulesFromSettings({ ...(summary.settings || {}), campaignEnabled: true }, {
+      ...(summary.campaignInfo || {}),
+      ...(summary.campaign || {}),
+    });
+    if (!rules.enabled) return { ok: false, message: "Bu proje kampanya modunda değil." };
+
+    const target = (index === null || index === undefined)
+      ? summary.clips.filter((c) => !c.campaignRuleCheck?.ok || !checkClipRules(c, rules).ok)
+      : summary.clips.filter((c) => Number(c.index) === Number(index));
+    if (!target.length) return { ok: true, fixed: 0, clips: [], message: "Düzeltilecek kural ihlali yok." };
+
+    const durationNotes = new Map();
+    for (const clip of target) {
+      const dur = Number(clip.duration ?? ((Number(clip.end) || 0) - (Number(clip.start) || 0)));
+      if (rules.duration && (dur < rules.duration.min - 2 || dur > rules.duration.max + 2)) {
+        const maxLen = Math.min(rules.duration.max - 0.5, (Number(summary.source?.duration) || Number(clip.end)) - Number(clip.start));
+        const minLen = Math.max(5, rules.duration.min + 0.5);
+        if (maxLen >= minLen) {
+          const newDur = Math.max(minLen, Math.min(maxLen, dur));
+          try {
+            const res = await rerenderClip({
+              projectDir: dir,
+              clipIndex: clip.index,
+              edit: { end: Number((Number(clip.start) + newDur).toFixed(2)) },
+            });
+            if (!res.ok) durationNotes.set(clip.index, `Süre kırpılamadı: ${res.message || "bilinmeyen hata"}`);
+          } catch (error) {
+            durationNotes.set(clip.index, `Süre kırpılamadı: ${error.message || String(error)}`);
+          }
+        } else {
+          durationNotes.set(clip.index, "Kaynak süresi kural aralığına uymuyor.");
+        }
+      }
+    }
+
+    summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    const targetIndexes = new Set(target.map((c) => Number(c.index)));
+    for (const clip of summary.clips) {
+      if (!targetIndexes.has(Number(clip.index))) continue;
+      applyCampaignRules(clip, rules);
+      const extra = durationNotes.get(Number(clip.index));
+      if (extra) {
+        clip.campaignRuleCheck.notes = [...(clip.campaignRuleCheck.notes || []), extra];
+        clip.campaignRuleCheck.ok = clip.campaignRuleCheck.notes.length === 0;
+      }
+    }
+    summary.updatedAt = new Date().toISOString();
+    fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+
+    const clipsDir = path.join(dir, "klipler");
+    const clips = summary.clips.map((clip) => {
+      const output = path.join(clipsDir, clip.file);
+      const thumb = path.join(clipsDir, clip.file.replace(/\.mp4$/i, ".jpg"));
+      return {
+        index: clip.index,
+        start: clip.start,
+        end: clip.end,
+        duration: clip.duration,
+        score: clip.score,
+        agentScores: clip.agentScores || {},
+        wps: clip.wps || 0,
+        title: clip.title,
+        description: clip.description || "",
+        hashtags: clip.hashtags || [],
+        tags: clip.tags || [],
+        campaignRuleCheck: clip.campaignRuleCheck || null,
+        altTitles: clip.altTitles || [],
+        reasons: clip.reasons || [],
+        output,
+        thumb: fs.existsSync(thumb) ? thumb : null,
+        subtitle: clip.srt && fs.existsSync(path.join(clipsDir, clip.srt)) ? path.join(clipsDir, clip.srt) : null,
+        words: Array.isArray(clip.words) ? clip.words : [],
+        sentences: Array.isArray(clip.sentences) ? clip.sentences : [],
+        captions: clip.captions !== false,
+        captionTiming: Number(clip.captionTiming) || 0,
+        coverTime: Number.isFinite(Number(clip.coverTime)) ? Number(clip.coverTime) : null,
+        edited: Boolean(clip.edited),
+        sizeBytes: fs.existsSync(output) ? fs.statSync(output).size : 0,
+      };
+    });
+    const okCount = clips.filter((c) => c.campaignRuleCheck?.ok).length;
+    return {
+      ok: true,
+      fixed: target.length,
+      okCount,
+      clips,
+      message: `${target.length} klip için kurallar uygulandı (${okCount}/${clips.length} uygun).`,
+    };
+  } catch (error) {
+    return { ok: false, message: error.message || String(error) };
   }
 });
 
@@ -910,6 +1054,13 @@ ipcMain.handle("project:bulkReplace", async (_e, dir, find, replace) => {
       }
     }
 
+    if (summary.campaign?.enabled) {
+      const rules = rulesFromSettings({ ...(summary.settings || {}), campaignEnabled: true }, {
+        ...(summary.campaignInfo || {}),
+        ...summary.campaign,
+      });
+      for (const clip of summary.clips) clip.campaignRuleCheck = checkClipRules(clip, rules);
+    }
     summary.clips = clips;
     summary.updatedAt = new Date().toISOString();
     fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
@@ -1143,6 +1294,22 @@ ipcMain.handle("campaigns:detail", async (_e, id) => {
 });
 
 ipcMain.handle("campaigns:import", async (_e, text) => campaigns.importInput(userDataDir(), text));
+
+ipcMain.handle("campaigns:ad-link", async (_e, text) => adLinks.importAdLinks(userDataDir(), text));
+
+ipcMain.handle("campaigns:favorite", async (_e, id, value) => {
+  const store = campaigns.readStore(userDataDir());
+  const found = store.campaigns.find((c) => c.id === id);
+  if (!found) return { ok: false, message: "Kampanya bulunamadı." };
+  found.favorite = Boolean(value);
+  campaigns.writeStore(userDataDir(), store);
+  return { ok: true, id: found.id, favorite: found.favorite };
+});
+
+ipcMain.handle("submissions:list", async () => submissions.read(userDataDir()));
+ipcMain.handle("submissions:add", async (_e, payload) => submissions.add(userDataDir(), payload || {}));
+ipcMain.handle("submissions:update", async (_e, id, patch) => submissions.update(userDataDir(), id, patch || {}));
+ipcMain.handle("submissions:remove", async (_e, id) => submissions.remove(userDataDir(), id));
 
 ipcMain.handle("campaigns:clear", async () => campaigns.clear(userDataDir()));
 

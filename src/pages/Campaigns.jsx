@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Icon from "../lib/icons.jsx";
 import { answerCampaignQuestion, makeVideoPlans } from "../lib/campaign-assistant.js";
-import { campaignDestination } from "../lib/campaign-helpers.js";
+import { campaignDestination, campaignRulesFrom } from "../lib/campaign-helpers.js";
 
 const api = window.kesit;
 
@@ -20,6 +20,7 @@ const DEFAULT_FILTERS = {
   noApplication: false,
   activeOnly: false,
   verifiedOnly: false,
+  favoritesOnly: false,
   platform: "",
   category: "",
 };
@@ -87,6 +88,7 @@ function applyFilters(list, f) {
     if (f.noApplication && c.requiresApplication) return false;
     if (f.activeOnly && !c.active) return false;
     if (f.verifiedOnly && !c.isVerified) return false;
+    if (f.favoritesOnly && !c.favorite) return false;
     if (f.category && c.category !== f.category) return false;
     if (f.platform && !(c.platforms || []).includes(f.platform)) return false;
     if (f.country && num(f.audienceMaxPct) > 0 && c.audience
@@ -153,6 +155,12 @@ export default function Campaigns({ onProduce, onApplySettings, onNotify, runBus
   const [sourceUrl, setSourceUrl] = useState("");
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
+  const [adLink, setAdLink] = useState("");
+  const [adBusy, setAdBusy] = useState(false);
+  const [showSubmissions, setShowSubmissions] = useState(false);
+  const [submissions, setSubmissions] = useState([]);
+  const [compareIds, setCompareIds] = useState([]);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [error, setError] = useState("");
   const [ask, setAsk] = useState("Bu kampanyanın kurallarını oku, en çok kazandıran videoları incele ve bana 5 video fikri ver.");
   const [answer, setAnswer] = useState(null);
@@ -247,10 +255,92 @@ Kaynak: ${plan.sourceUrl || "-"}`;
     }
   };
 
+  const readAdLink = async () => {
+    const value = adLink.trim();
+    if (!value) {
+      setError("Whop, Content Rewards veya herkese açık bir reklam bağlantısı yapıştır.");
+      return;
+    }
+    setAdBusy(true);
+    setError("");
+    try {
+      const res = await api.campaignsAdLink(value);
+      if (!res?.ok) throw new Error(res?.message || "Bağlantı okunamadı.");
+      await load();
+      const first = Array.isArray(res.campaigns) ? res.campaigns[0] : null;
+      if (first) {
+        setSelectedId(first.id);
+        setDetail(null);
+        setSourceUrl("");
+      }
+      setAdLink("");
+      onNotify?.(`${res.count} bağlantı okundu; kurallar ve görseller kayda alındı.`);
+      if (res.errors?.length) setError(res.errors.join(" · "));
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setAdBusy(false);
+    }
+  };
+
+  const toggleFavorite = async (campaign) => {
+    const next = !campaign.favorite;
+    setItems((prev) => prev.map((c) => (c.id === campaign.id ? { ...c, favorite: next } : c)));
+    try {
+      await api.campaignsFavorite?.(campaign.id, next);
+    } catch (err) {
+      setError(err.message || String(err));
+    }
+  };
+
+  const toggleCompare = (id) => {
+    setCompareIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 4) {
+        onNotify?.("En fazla 4 kampanya karşılaştırılabilir.", "warn");
+        return prev;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const loadSubmissions = useCallback(async () => {
+    try {
+      const res = await api.submissionsList?.();
+      setSubmissions(Array.isArray(res?.items) ? res.items : []);
+    } catch {
+      /* yerel geçmiş okunamadı */
+    }
+  }, []);
+
+  useEffect(() => { loadSubmissions(); }, [loadSubmissions]);
+
+  const updateSubmission = async (item, patch) => {
+    try {
+      const res = await api.submissionsUpdate?.(item.id, patch);
+      if (res?.ok) setSubmissions(res.items || []);
+    } catch (err) {
+      setError(err.message || String(err));
+    }
+  };
+
+  const removeSubmission = async (item) => {
+    try {
+      const res = await api.submissionsRemove?.(item.id);
+      if (res?.ok) setSubmissions(res.items || []);
+    } catch (err) {
+      setError(err.message || String(err));
+    }
+  };
+
   const openCampaign = async (campaign) => {
     setSelectedId(campaign.id);
     setDetail(null);
     setSourceUrl("");
+    if (campaign.sourceType === "ad-link" && campaign.sourceProvider !== "contentrewards") {
+      setDetailBusy(false);
+      return;
+    }
     setDetailBusy(true);
     setError("");
     try {
@@ -308,6 +398,14 @@ Kaynak: ${plan.sourceUrl || "-"}`;
   }, [items]);
 
   const selectedLinks = (detail?.sourceLinks || selected?.sourceLinks || []).slice(0, 10);
+  const selectedRules = useMemo(
+    () => (selected ? campaignRulesFrom(selected, selected?.id === selectedId ? detail : null) : null),
+    [selected, selectedId, detail]
+  );
+  const compareItems = useMemo(
+    () => compareIds.map((id) => items.find((c) => c.id === id)).filter(Boolean),
+    [compareIds, items]
+  );
 
   return (
     <div className="campaigns-page">
@@ -321,6 +419,9 @@ Kaynak: ${plan.sourceUrl || "-"}`;
           </p>
         </div>
         <div className="page-head-actions">
+          <button type="button" className="btn subtle" onClick={() => { setShowSubmissions((v) => !v); if (!showSubmissions) loadSubmissions(); }}>
+            <Icon name="clock" size={15} /> Teslim geçmişi{submissions.length ? ` (${submissions.length})` : ""}
+          </button>
           <button type="button" className="btn subtle" onClick={() => setImportOpen((v) => !v)}>
             <Icon name="file" size={15} /> İçe aktar
           </button>
@@ -351,7 +452,7 @@ Kaynak: ${plan.sourceUrl || "-"}`;
             rows={4}
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
-            placeholder='[{"id":"...","title":"...","description":"..."}] veya https://contentrewards.com/c/campaigns/...'
+            placeholder='[{"id":"...","title":"...","description":"..."}] veya https://www.whop.com/… / https://contentrewards.com/c/campaigns/…'
             spellCheck={false}
           />
           <div className="camp-import-actions">
@@ -359,6 +460,59 @@ Kaynak: ${plan.sourceUrl || "-"}`;
               <Icon name="download" size={15} /> İçe aktar
             </button>
           </div>
+        </section>
+      ) : null}
+
+      {showSubmissions ? (
+        <section className="card panel camp-submissions">
+          <div className="panel-head">
+            <h3><Icon name="clock" size={16} /> Yerel teslim geçmişi</h3>
+            <button type="button" className="icon-btn" onClick={() => setShowSubmissions(false)} aria-label="Kapat"><Icon name="x" size={15} /></button>
+          </div>
+          <p className="panel-copy">
+            Teslim kiti hazırlandığında kayıt otomatik eklenir. Kesit otomatik yükleme yapmaz;
+            “Teslim ettim” işaretini sen koyarsın. Kayıtlar yalnızca bu bilgisayardadır.
+          </p>
+          {submissions.length ? (
+            <div className="submission-list">
+              {submissions.map((item) => (
+                <div className={`submission-row ${item.status === "teslim-edildi" ? "done" : ""}`} key={item.id}>
+                  <SafeImg src={item.bannerUrl || item.avatarUrl} alt={item.campaignTitle} className="submission-thumb" fallback="K" />
+                  <div className="submission-info">
+                    <strong>{item.campaignTitle}</strong>
+                    <small>{item.publisherName || "Kampanya sahibi"} · {item.clipCount} klip · {item.okCount}/{item.clipCount} kural uygun</small>
+                    <small>{new Date(item.createdAt || Date.now()).toLocaleString("tr-TR")}{item.submittedAt ? ` · teslim: ${new Date(item.submittedAt).toLocaleString("tr-TR")}` : ""}</small>
+                    {item.note ? <p className="submission-note">{item.note}</p> : null}
+                  </div>
+                  <div className="submission-actions">
+                    {item.campaignUrl ? (
+                      <button type="button" className="btn tiny subtle" onClick={() => openLink(item.campaignUrl)}>
+                        <Icon name="external" size={12} /> Kampanya
+                      </button>
+                    ) : null}
+                    {item.projectDir ? (
+                      <button type="button" className="btn tiny ghost" onClick={() => api?.reveal(item.projectDir)}>
+                        <Icon name="folder" size={12} /> Klasör
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={`btn tiny ${item.status === "teslim-edildi" ? "subtle" : "primary"}`}
+                      onClick={() => updateSubmission(item, { status: item.status === "teslim-edildi" ? "hazir" : "teslim-edildi" })}
+                    >
+                      <Icon name={item.status === "teslim-edildi" ? "undo" : "check"} size={12} />
+                      {item.status === "teslim-edildi" ? "Geri al" : "Teslim ettim"}
+                    </button>
+                    <button type="button" className="icon-btn danger" onClick={() => removeSubmission(item)} title="Kaydı sil">
+                      <Icon name="trash" size={13} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="field-note">Henüz teslim kaydı yok. Bir kampanyadan teslim kiti hazırladığında burada görünür.</p>
+          )}
         </section>
       ) : null}
 
@@ -373,11 +527,40 @@ Kaynak: ${plan.sourceUrl || "-"}`;
         <Stat label="Son tarama" value={timeAgo(updatedAt)} hint="yerel önbellek" />
       </div>
 
+      <section className="card panel camp-ad-panel">
+        <div className="panel-head">
+          <h3><Icon name="link" size={16} /> Reklam / kampanya bağlantısı oku</h3>
+          <span className="tiny-badge mint">Whop · Content Rewards · herkese açık sayfa</span>
+        </div>
+        <p className="panel-copy">
+          Bir reklam veya kampanya bağlantısı yapıştır: Kesit sayfanın herkese açık içeriğinden
+          kuralları, zorunlu hashtag/anahtar kelimeleri, süreyi ve görselleri okur; kayda alır ve
+          klip üretiminde uygular. Giriş, şifre veya paywall aşılmaz; istersen doğrudan brief metni de yapıştırabilirsin.
+        </p>
+        <div className="camp-ad-row">
+          <input
+            value={adLink}
+            onChange={(e) => setAdLink(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") readAdLink(); }}
+            placeholder="https://www.whop.com/… veya https://contentrewards.com/c/campaigns/…"
+            spellCheck={false}
+          />
+          <button type="button" className="btn primary" onClick={readAdLink} disabled={adBusy}>
+            <Icon name={adBusy ? "refresh" : "spark"} size={15} /> {adBusy ? "Kurallar okunuyor…" : "Bağlantıyı oku"}
+          </button>
+        </div>
+      </section>
+
       <section className="card panel camp-filters">
         <div className="panel-head">
           <h3><Icon name="search" size={16} /> Filtreler</h3>
           <div className="camp-filter-head-actions">
             {activeFilterCount ? <span className="tiny-badge ok">{activeFilterCount} aktif</span> : null}
+            {compareIds.length ? (
+              <button type="button" className="btn tiny primary" onClick={() => setCompareOpen((v) => !v)}>
+                <Icon name="grid" size={12} /> Karşılaştır ({compareIds.length})
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn tiny subtle"
@@ -423,6 +606,13 @@ Kaynak: ${plan.sourceUrl || "-"}`;
             onClick={() => setField("activeOnly", !filters.activeOnly)}
           >
             Aktif
+          </button>
+          <button
+            type="button"
+            className={`camp-toggle ${filters.favoritesOnly ? "on" : ""}`}
+            onClick={() => setField("favoritesOnly", !filters.favoritesOnly)}
+          >
+            <Icon name="star" size={12} /> Favoriler
           </button>
         </div>
 
@@ -486,6 +676,49 @@ Kaynak: ${plan.sourceUrl || "-"}`;
         ) : null}
       </section>
 
+      {compareOpen && compareItems.length ? (
+        <section className="card panel camp-compare">
+          <div className="panel-head">
+            <h3><Icon name="grid" size={16} /> Kampanya karşılaştırma</h3>
+            <div className="camp-filter-head-actions">
+              <button type="button" className="btn tiny ghost" onClick={() => { setCompareIds([]); setCompareOpen(false); }}>Temizle</button>
+              <button type="button" className="icon-btn" onClick={() => setCompareOpen(false)} aria-label="Kapat"><Icon name="x" size={15} /></button>
+            </div>
+          </div>
+          <div className="camp-compare-grid">
+            {compareItems.map((c) => {
+              const rules = campaignRulesFrom(c, null);
+              return (
+                <div className="camp-compare-col" key={c.id}>
+                  <div className="camp-compare-media">
+                    <SafeImg src={c.bannerUrl || c.thumbnail} alt={c.title} className="camp-compare-banner" fallback={(c.brand || "K").slice(0, 1).toUpperCase()} />
+                    <span className="camp-card-score">{scoreOf(c)}</span>
+                  </div>
+                  <h4>{c.title}</h4>
+                  <small className="camp-compare-owner">{c.organizationName || c.brand || "Marka"}{c.isVerified ? " · Doğrulanmış" : ""}</small>
+                  <dl className="camp-compare-list">
+                    <div><dt>Oran</dt><dd>{c.rateLabel}</dd></div>
+                    <div><dt>Kalan bütçe</dt><dd>{money(c.budgetLeft)}</dd></div>
+                    <div><dt>Kalan views</dt><dd>{c.viewsLeft ? compact(c.viewsLeft) : "—"}</dd></div>
+                    <div><dt>Günlük yakma</dt><dd>{money(c.burnRate)}/g</dd></div>
+                    <div><dt>Ödeme için</dt><dd>{c.minViewsToPayout ? `${compact(c.minViewsToPayout)} views` : "—"}</dd></div>
+                    <div><dt>Kreatör başına</dt><dd>{money(c.earningsLeftPerCreator)}</dd></div>
+                    <div><dt>Platform</dt><dd>{(c.platforms || []).join(", ") || "—"}</dd></div>
+                    <div><dt>Süre kuralı</dt><dd>{rules.duration ? `${rules.duration.min}-${rules.duration.max} sn` : "—"}</dd></div>
+                    <div><dt>Hashtag</dt><dd>{rules.hashtags.join(" ") || "—"}</dd></div>
+                    <div><dt>Başvuru</dt><dd>{c.requiresApplication ? "Gerekir" : "Başvurusuz"}</dd></div>
+                  </dl>
+                  <div className="camp-compare-actions">
+                    <button type="button" className="btn tiny primary" onClick={() => { setCompareOpen(false); openCampaign(c); }}>İncele</button>
+                    <button type="button" className="icon-btn" onClick={() => toggleCompare(c.id)} title="Karşılaştırmadan çıkar"><Icon name="x" size={13} /></button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
       <div className="camp-layout">
         <section className="camp-list">
           <div className="camp-list-head">
@@ -527,8 +760,26 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                 >
                   <div className="camp-card-media">
                     <SafeImg src={c.bannerUrl || c.thumbnail} alt={c.title} className="camp-card-banner" fallback={(c.brand || c.title || "K").slice(0, 1).toUpperCase()} />
+                    <div className="camp-card-tools">
+                      <button
+                        type="button"
+                        className={`camp-tool-btn ${c.favorite ? "on" : ""}`}
+                        title={c.favorite ? "Favorilerden çıkar" : "Favorilere ekle"}
+                        onClick={(e) => { e.stopPropagation(); toggleFavorite(c); }}
+                      >
+                        <Icon name="star" size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`camp-tool-btn ${compareIds.includes(c.id) ? "on" : ""}`}
+                        title="Karşılaştırmaya ekle / çıkar"
+                        onClick={(e) => { e.stopPropagation(); toggleCompare(c.id); }}
+                      >
+                        <Icon name="grid" size={13} />
+                      </button>
+                    </div>
                     <span className="camp-card-score" title="Kesit uygunluk skoru">{score}</span>
-                    <span className="camp-card-rate">{c.rateLabel}</span>
+                    <span className="camp-card-rate">{c.rateLabel || (c.sourceType === "ad-link" ? "Bağlantı" : "—")}</span>
                     {c.avatar ? <SafeImg src={c.avatar} alt={c.brand || c.organization} className="camp-card-avatar" /> : null}
                   </div>
                   <div className="camp-card-body">
@@ -540,6 +791,8 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                         {c.daysLive ? ` · ${c.daysLive} gündür yayında` : ""}
                       </p>
                       <div className="camp-badges">
+                        {c.sourceType === "ad-link" ? <span className="camp-badge mint"><Icon name="link" size={11} /> {c.sourceProvider === "whop" ? "Whop bağlantısı" : c.sourceProvider === "contentrewards" ? "Content Rewards" : "Reklam bağlantısı"}</span> : null}
+                        {c.favorite ? <span className="camp-badge fav"><Icon name="star" size={11} /> Favori</span> : null}
                         {c.isVerified ? <span className="camp-badge ok"><Icon name="check" size={11} /> Doğrulanmış</span> : null}
                         {!c.requiresApplication ? <span className="camp-badge mint">Başvurusuz</span> : <span className="camp-badge">Başvuru gerekir</span>}
                         {c.active ? <span className="camp-badge ok">Aktif</span> : <span className="camp-badge">7 gündür sessiz</span>}
@@ -569,7 +822,12 @@ Kaynak: ${plan.sourceUrl || "-"}`;
             <section className="card panel camp-detail-card">
               <div className="panel-head">
                 <h3><Icon name="spark" size={16} /> Kampanya detayı</h3>
-                <span className="tiny-badge ok">Skor {scoreOf(selected)}</span>
+                <div className="camp-filter-head-actions">
+                  <button type="button" className={`camp-tool-btn ${selected.favorite ? "on" : ""}`} onClick={() => toggleFavorite(selected)} title={selected.favorite ? "Favorilerden çıkar" : "Favorilere ekle"}>
+                    <Icon name="star" size={14} />
+                  </button>
+                  <span className="tiny-badge ok">Skor {scoreOf(selected)}</span>
+                </div>
               </div>
               {(() => {
                 const dest = campaignDestination(selected, detail);
@@ -600,9 +858,15 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                         <b>Kime / nereye gönderilir?</b>
                       </div>
                       <p>
-                        Bu kampanyanın sahibi <strong>{dest.publisherName}</strong>. Klipleri hazırladıktan sonra
-                        Content Rewards üzerinden <strong>kampanya sayfasına</strong> girip oradan katılır ve
-                        yükleyebilirsin. Kesit giriş/şifre istemez, otomatik yayın yapmaz.
+                        {dest.isAd ? (
+                          <>Bu reklam/kampanya bağlantısı <strong>{dest.publisherName}</strong> tarafından verildi.
+                            Kurallar sayfadan okundu; klipleri hazırladıktan sonra katılım ve gönderim için
+                            <strong> bağlantıyı açıp ilgili platformdaki güncel şartları izle.</strong> Kesit giriş/şifre istemez, otomatik yayın yapmaz.</>
+                        ) : (
+                          <>Bu kampanyanın sahibi <strong>{dest.publisherName}</strong>. Klipleri hazırladıktan sonra
+                            Content Rewards üzerinden <strong>kampanya sayfasına</strong> girip oradan katılır ve
+                            yükleyebilirsin. Kesit giriş/şifre istemez, otomatik yayın yapmaz.</>
+                        )}
                       </p>
                       <div className="camp-destination-links">
                         {dest.campaignUrl ? (
@@ -618,6 +882,15 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                       </div>
                       {dest.campaignUrl ? <code className="camp-destination-url">{dest.campaignUrl}</code> : null}
                     </div>
+                    {selectedRules && (selectedRules.hashtags.length || selectedRules.keywords.length || selectedRules.duration || selectedRules.captionHint) ? (
+                      <div className="camp-rules-read">
+                        <div className="camp-rules-read-head"><Icon name="check" size={14} /> <b>Okunan kurallar</b></div>
+                        {selectedRules.duration ? <p><small>Süre</small> {selectedRules.duration.min}-{selectedRules.duration.max} sn</p> : null}
+                        {selectedRules.hashtags.length ? <p><small>Zorunlu hashtag</small> {selectedRules.hashtags.join(" ")}</p> : null}
+                        {selectedRules.keywords.length ? <p><small>Anahtar kelime</small> {selectedRules.keywords.slice(0, 8).join(", ")}</p> : null}
+                        {selectedRules.captionHint ? <p><small>Caption</small> {selectedRules.captionHint}</p> : null}
+                      </div>
+                    ) : null}
                   </>
                 );
               })()}
@@ -647,7 +920,9 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                   spellCheck={false}
                 />
                 <p className="field-note">
-                  Kampanya sayfasındaki referans/örnek bağlantılar otomatik listelenir; kendi kaynak videonu da yapıştırabilirsin.
+                  {selected.sourceType === "ad-link"
+                    ? "Reklam/kampanya kuralları okundu. Şimdi kliplenecek kaynak videonun bağlantısını yapıştır (reklam sayfası değil)."
+                    : "Kampanya sayfasındaki referans/örnek bağlantılar otomatik listelenir; kendi kaynak videonu da yapıştırabilirsin."}
                 </p>
               </div>
 

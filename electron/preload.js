@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld("kesit", {
 
   exportClips: (files) => ipcRenderer.invoke("clips:export", files),
   projectKit: (dir) => ipcRenderer.invoke("project:kit", dir),
+  fixRules: (dir, index) => ipcRenderer.invoke("project:fixRules", dir, index ?? null),
   reRender: (dir, index, edit) => ipcRenderer.invoke("clip:rerender", dir, index, edit),
   rerenderClip: (dir, index, edit) => ipcRenderer.invoke("clip:rerender", dir, index, edit),
   deleteClip: (dir, index) => ipcRenderer.invoke("clip:delete", dir, index),
@@ -74,8 +75,15 @@ contextBridge.exposeInMainWorld("kesit", {
   campaignsRefresh: (options) => ipcRenderer.invoke("campaigns:refresh", options || {}),
   campaignsDetail: (id) => ipcRenderer.invoke("campaigns:detail", id),
   campaignsImport: (text) => ipcRenderer.invoke("campaigns:import", text),
+  campaignsAdLink: (text) => ipcRenderer.invoke("campaigns:ad-link", text),
+  campaignsFavorite: (id, value) => ipcRenderer.invoke("campaigns:favorite", id, value),
   campaignsClear: () => ipcRenderer.invoke("campaigns:clear"),
   campaignsStart: (payload) => ipcRenderer.invoke("campaigns:start", payload),
+
+  submissionsList: () => ipcRenderer.invoke("submissions:list"),
+  submissionsAdd: (payload) => ipcRenderer.invoke("submissions:add", payload),
+  submissionsUpdate: (id, patch) => ipcRenderer.invoke("submissions:update", id, patch),
+  submissionsRemove: (id) => ipcRenderer.invoke("submissions:remove", id),
 
   reveal: (file) => ipcRenderer.invoke("shell:reveal", file),
   openLink: (url) => ipcRenderer.invoke("shell:open-link", url),

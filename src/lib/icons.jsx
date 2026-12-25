@@ -43,6 +43,7 @@ const PATHS = {
   alert: "M12 3 2 21h20zM12 9v5M12 18h.01",
   copy: "M9 9h11v11H9zM4 15V4h11",
   eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  star: "M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5-4.8-4.6 6.6-.9z",
 };
 
 export default function Icon({ name, size = 18, stroke = 1.8, className = "" }) {

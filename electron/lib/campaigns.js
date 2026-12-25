@@ -394,6 +394,9 @@ function normalizeCampaign(raw, previous, now = Date.now(), prevCampaign = null)
     topClips: Array.isArray(raw.topClips) ? raw.topClips.slice(0, 12) : (prevCampaign?.topClips || []),
     referenceMaterials: Array.isArray(raw.referenceMaterials) ? raw.referenceMaterials : (prevCampaign?.referenceMaterials || []),
     active: submissionCount > 0 || daysLive < 7,
+    favorite: Boolean(raw.favorite ?? prevCampaign?.favorite),
+    sourceProvider: String(raw.sourceProvider || prevCampaign?.sourceProvider || "contentrewards"),
+    sourceType: String(raw.sourceType || prevCampaign?.sourceType || "discover"),
     historyCount: num(previous?.count, 0) + 1,
     firstSeenAt: prevCampaign?.firstSeenAt || new Date(now).toISOString(),
     updatedAt: new Date(now).toISOString(),
@@ -608,7 +611,7 @@ function refresh(userData, options = {}) {
     const freshIds = new Set(fetched.raw.map((c) => String(c.id)));
     const result = [];
     for (const [id, campaign] of prevById) {
-      if (freshIds.has(id) || (Date.now() - Date.parse(campaign.updatedAt || 0)) < 2 * 86400000) {
+      if (freshIds.has(id) || campaign.sourceType === "ad-link" || (Date.now() - Date.parse(campaign.updatedAt || 0)) < 2 * 86400000) {
         result.push(campaign);
       }
     }
@@ -779,7 +782,14 @@ function settingsPatch(campaign, detail) {
 module.exports = {
   DISCOVER_URL,
   DEFAULT_FILTERS,
+  fetchText,
+  normalizeCampaign,
+  parseHashtags,
+  parseDurationRange,
+  cdnUrl,
+  profileUrl,
   readStore,
+  writeStore,
   refresh,
   fetchCampaignDetail,
   importInput,

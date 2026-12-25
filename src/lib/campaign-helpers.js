@@ -57,12 +57,15 @@ function parseBriefKeywords(description, brand) {
 export function campaignDestination(campaign, detail) {
   const c = campaign || {};
   const d = detail || {};
-  const brand = c.brand || c.organizationName || d.brand || d.organizationName || "Content Rewards";
+  const isAd = c.sourceType === "ad-link" || c.sourceProvider === "whop" || c.sourceProvider === "web" || c.sourceProvider === "metin";
+  const brand = c.brand || c.organizationName || d.brand || d.organizationName || (isAd ? "Reklam veren" : "Content Rewards");
   const handle = c.organization || d.organization || "";
   const publisherUrl = c.organizationUrl || d.organizationUrl
-    || (handle ? `https://contentrewards.com/c/${encodeURIComponent(handle)}` : "");
+    || (isAd ? (c.url || "") : (handle ? `https://contentrewards.com/c/${encodeURIComponent(handle)}` : ""));
   return {
-    campaignUrl: c.url || c.submitUrl || (c.id ? `https://contentrewards.com/c/campaigns/${c.id}` : ""),
+    campaignUrl: c.url || c.submitUrl || (!isAd && c.id ? `https://contentrewards.com/c/campaigns/${c.id}` : ""),
+    isAd,
+    sourceProvider: c.sourceProvider || "contentrewards",
     publisherName: c.organizationName || d.organizationName || brand,
     publisherHandle: handle,
     publisherUrl,
@@ -109,6 +112,32 @@ export function campaignPatch(campaign, detail) {
   return patch;
 }
 
+export function campaignRulesFrom(campaign, detail) {
+  const brief = String(detail?.description || campaign?.description || "");
+  const brand = String(campaign?.organizationName || campaign?.brand || detail?.brand || "").trim();
+  const seenTags = new Set();
+  const hashtags = [...parseHashtags(brief), ...parseHashtags(campaign?.description || "")]
+    .filter((t) => {
+      const key = t.toLocaleLowerCase("tr-TR");
+      if (seenTags.has(key)) return false;
+      seenTags.add(key);
+      return true;
+    });
+  const captionLine = brief.split(/[\n.!?]+/).map((s) => s.trim())
+    .find((s) => /caption\s*:/i.test(s) || /zorunlu|hashtag|include|mention/i.test(s));
+  const captionHint = captionLine
+    ? captionLine.replace(/https?:\/\/\S+/gi, " ").replace(/[“”"']/g, "").replace(/\s{2,}/g, " ").slice(0, 180).trim()
+    : "";
+  return {
+    brief,
+    brand,
+    hashtags: hashtags.slice(0, 12),
+    keywords: parseBriefKeywords(brief, brand),
+    duration: parseDuration(brief) || campaign?.duration || null,
+    captionHint,
+  };
+}
+
 export function campaignInfoFrom(campaign, detail) {
   const dest = campaignDestination(campaign, detail);
   return {
@@ -126,5 +155,8 @@ export function campaignInfoFrom(campaign, detail) {
     rateLabel: dest.rateLabel,
     platforms: dest.platforms,
     description: String(detail?.description || campaign?.description || "").slice(0, 2600),
+    sourceProvider: dest.sourceProvider,
+    sourceType: campaign?.sourceType || (dest.isAd ? "ad-link" : "discover"),
+    duration: campaign?.duration || null,
   };
 }

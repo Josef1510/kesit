@@ -682,6 +682,7 @@ export default function App() {
       sourceName: response.sourceName,
       sourcePath: response.sourcePath || "",
       sourceDuration: Number(response.sourceDuration) || 0,
+      campaignInfo: response.campaignInfo || null,
       elapsedMs: 0,
     });
     if (response.settings) setSettings((prev) => ({ ...prev, ...response.settings }));
@@ -812,6 +813,54 @@ export default function App() {
     }
   };
 
+  const fixRules = async (index = null) => {
+    if (!api || !result.projectDir) return;
+    try {
+      const response = await api.fixRules(result.projectDir, index);
+      if (!response?.ok) {
+        notify(response?.message || "Kurallar uygulanamadı.", "bad");
+        return;
+      }
+      if (Array.isArray(response.clips) && response.clips.length) {
+        setResult((prev) => ({ ...prev, clips: response.clips }));
+      }
+      notify(response.message || "Kampanya kuralları uygulandı.");
+    } catch (error) {
+      notify(error?.message || "Kurallar uygulanamadı.", "bad");
+    }
+  };
+
+  const deliveryStatus = async (status) => {
+    if (!api || !result.projectDir || !result.campaignInfo) return;
+    try {
+      const listRes = await api.submissionsList();
+      const found = (listRes?.items || []).find((x) => x.projectDir === result.projectDir);
+      let item = found;
+      if (!item) {
+        const camp = result.campaignInfo;
+        const added = await api.submissionsAdd({
+          projectDir: result.projectDir,
+          campaignId: camp.id || "",
+          campaignTitle: camp.title || camp.brand || "Kampanya",
+          campaignUrl: camp.url || "",
+          publisherName: camp.publisherName || camp.brand || "",
+          publisherUrl: camp.publisherUrl || "",
+          bannerUrl: camp.bannerUrl || "",
+          avatarUrl: camp.avatarUrl || "",
+          clipCount: (result.clips || []).length,
+          okCount: (result.clips || []).filter((c) => c.campaignRuleCheck?.ok).length,
+        });
+        item = added?.item;
+      }
+      if (item) {
+        const res = await api.submissionsUpdate(item.id, { status });
+        if (res?.ok) notify(status === "teslim-edildi" ? "Teslim geçmişine işaretlendi." : "Teslim işareti geri alındı.");
+      }
+    } catch (error) {
+      notify(error?.message || "Teslim kaydı güncellenemedi.", "bad");
+    }
+  };
+
   const copyText = async (text, label = "Metin") => {
     try {
       await api?.clipboardWrite(String(text || ""));
@@ -914,6 +963,7 @@ export default function App() {
               reasons: next.reasons || [],
               words: next.words || [],
               sentences: next.sentences || [],
+              campaignRuleCheck: next.campaignRuleCheck ?? clip.campaignRuleCheck,
             };
           }),
         };
@@ -1149,6 +1199,8 @@ export default function App() {
               onManual={manualClip}
               onScenes={openScenes}
               onBulkReplace={bulkReplace}
+              onFixRules={fixRules}
+              onDeliveryStatus={deliveryStatus}
             />
           ) : null}
 
