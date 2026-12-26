@@ -215,6 +215,9 @@ function finishMeta(parsed, clip, providerLabel, visual, visionLabel, modelLabel
     title: title || clip.title,
     description: description || clip.description,
     hashtags: hashtags.length ? hashtags : (clip.hashtags || []),
+    tags: campaignRules?.enabled
+      ? require("./campaign-rules").buildTags({ ...clip, hashtags }, campaignRules)
+      : undefined,
     metaSource: providerLabel,
     visualAnalyzed: Boolean(visual),
     visionModel: visual ? (visionLabel || null) : null,
@@ -320,7 +323,7 @@ async function generateExternal({ account, clip, sourceName, language, sourcePat
     : [];
   const visual = await describeExternalFrames({ account, frames, language, timeoutMs, emit });
   cleanupFrames(frames);
-  const finalPrompt = buildPrompt({ clip, visual, sourceName, language });
+  const finalPrompt = buildPrompt({ clip, visual, sourceName, language, campaignRules });
   const provider = String(account.provider || "").toLowerCase();
   let rawText = "";
   if (provider === "gemini") {
@@ -390,7 +393,7 @@ async function generateClipMeta({
 
   // 3) Gömülü ajan — her zaman çalışır, sıfır kurulum
   try {
-    return await generateEmbeddedMeta({ clip, sourceName, language, settings, sourcePath, workDir, emit });
+    return await generateEmbeddedMeta({ clip, sourceName, language, settings, sourcePath, workDir, emit, campaignRules });
   } catch (error) {
     if (emit) emit({ type: "log", message: `Gömülü ajan hatası: ${String(error?.message || error).slice(0, 140)}` });
     return null;

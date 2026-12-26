@@ -11,6 +11,7 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
+const campaignEngine = require("./campaign-rules");
 
 let FFMPEG = process.env.KESIT_FFMPEG || "ffmpeg";
 try { FFMPEG = process.env.KESIT_FFMPEG || require("./media").FFMPEG || "ffmpeg"; } catch {}
@@ -166,7 +167,7 @@ function runVisualTags(frames) {
   });
 }
 
-async function generateEmbeddedMeta({ clip, sourceName, language, settings, sourcePath, workDir, emit = () => {} }) {
+async function generateEmbeddedMeta({ clip, sourceName, language, settings, sourcePath, workDir, emit = () => {}, campaignRules = null }) {
   const text = String(clip.text || (clip.words || []).map((w) => w.word || w.text || "").join(" "));
   let visualTags = [];
   let visual = "";
@@ -184,13 +185,33 @@ async function generateEmbeddedMeta({ clip, sourceName, language, settings, sour
     }
     for (const f of frames) { try { fs.unlinkSync(f); } catch {} }
   }
-  const title = makeTitle(text, visualTags, sourceName);
-  const description = makeDescription(text, visual, visualTags);
-  const hashtags = makeHashtags(text, visualTags, clip.hashtags, language);
+  let title = makeTitle(text, visualTags, sourceName);
+  let description = makeDescription(text, visual, visualTags);
+  let hashtags = makeHashtags(text, visualTags, clip.hashtags, language);
+  let tags = keywords([text, visual, visualTags.join(" ")].join(" "), 10);
+
+  /* Kampanya modunda gömülü ajan da seçili kampanyanın konusunu ve kurallarını kullanır. */
+  if (campaignRules?.enabled) {
+    const enriched = campaignEngine.applyCampaignRules({
+      ...clip,
+      text,
+      visualTags,
+      visualSummary: visual,
+      hashtags: [...(clip.hashtags || []), ...hashtags],
+    }, campaignRules);
+    title = enriched.title;
+    description = enriched.description;
+    hashtags = enriched.hashtags;
+    tags = enriched.tags || tags;
+  }
+
   return {
     title,
     description,
     hashtags,
+    tags,
+    visualTags,
+    visualSummary: visual,
     metaSource: "embedded",
     visualAnalyzed: Boolean(visualTags.length),
     visionModel: visualTags.length ? (visionEngine || "embedded-vision") : null,

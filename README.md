@@ -49,6 +49,12 @@ benzerdir, görsel tasarım tamamen özgündür.
 > diğer adlar ilgili sahiplerinin ticari markalarıdır. Kesit bu platformlarla
 > bağlı değildir; logolar tanımlama amaçlı özgün geometrik temsillerdir.
 
+## Yeni (v0.9.5) — her klip için kampanyaya özgü başlık, açıklama, etiket ve hashtag
+
+- **Konuya göre ayrı metadata:** Bölünen her klip için seçili kampanyanın brief’i, markası, zorunlu hashtag/anahtar kelimeleri ve klibin kendi konuşma/görsel anı birlikte kullanılır; “bölüm 1 / bölüm 2” kopyası veya “konuşma algılanamadı” gibi teknik metin üretilmez. Sessiz/ses akışsız ya da görsel fallback ile bölünen klipler de dâhil her klip farklı başlık, açıklama, etiket ve hashtag alır.
+- **Gömülü ajan kampanya bilincinde:** API anahtarı, Ollama veya internet olmadan çalışan gömülü metadata ajanı da kampanya kurallarını alır; brief’ten konu kelimelerini, görsel etiket/özeti ve zorunlu kelimeleri çıktıya işler. Harici sağlayıcı kullanıldığında da etiket/kural kontrolü aynı motorla kesinleştirilir.
+- **Kampanya bazlı doğrulama:** `npm run test:meta` ile farklı kampanyaların ve konuşmalı/konuşmasız kliplerin birbirinden farklı, kurallara uygun metadata ürettiği yerel olarak doğrulanır.
+
 ## Yeni (v0.9.4) — yerel video seçimi, canlı kural kontrolü, teslim kontrolü, Verilerim ve link filtresi
 
 - **Yerel video seçimi (Önerilen):** Kampanya Keşfi'nde herhangi bir kampanyayı seçip **“Video dosyası seç”** ile bilgisayarındaki bir videoyu doğrudan kliplenebilirsin; kaynak bağlantısı veya indirme gerekmez, kampanya kuralları aynen uygulanır. “Ayarlara uygula” ile kuralları yerel video ve ayarlarına yükleyebilirsin.
@@ -239,7 +245,7 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```bat
    git init
    git add .
-   git commit -m "Kesit v0.9.4 - Yerel video, canli kural kontrolu, teslim kontrolu, Verilerim"
+   git commit -m "Kesit v0.9.5 - Kampanyaya ozu klip metadata"
    ```
 2. GitHub’da yeni bir **public repository** oluştur, remote ekle ve push et:
    ```bat
@@ -249,10 +255,10 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```
 3. Sürüm etiketi oluştur:
    ```bat
-   git tag v0.9.4
-   git push origin v0.9.4
+   git tag v0.9.5
+   git push origin v0.9.5
    ```
-4. GitHub **Actions > Build Windows Portable** işi `v0.9.4` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.4.exe` **Releases** sayfasına yüklenir.
+4. GitHub **Actions > Build Windows Portable** işi `v0.9.5` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.5.exe` **Releases** sayfasına yüklenir.
    Workflow, `python-runtime/` ve `models/` klasörlerini CI sırasında oluşturur; bu büyük dosyalar repoya eklenmez (`.gitignore`).
    EXE; ffmpeg/ffprobe/yt-dlp, gömülü Python, Whisper modeli, demo videolar ve örnek projeyle birlikte paketlenir.
 5. Kullanıcılar **Releases** sayfasından EXE’yi indirip çift tıklar; kurulum/CMD/API anahtarı gerekmez.

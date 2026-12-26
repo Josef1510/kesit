@@ -1,7 +1,7 @@
 {
   "name": "kesit",
   "productName": "Kesit",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "private": true,
   "description": "Yerel, ücretsiz ve sınırsız video klip üretici",
   "author": "Josef1510",
@@ -12,7 +12,8 @@
     "start": "npm run build && electron .",
     "pack": "npm run build && electron-builder --win portable --x64 --publish never",
     "build:demo": "node scripts/build-demo.js",
-    "test:clips": "node scripts/test-highlights.js"
+    "test:clips": "node scripts/test-highlights.js",
+    "test:meta": "node scripts/test-campaign-meta.js"
   },
   "dependencies": {
     "react": "^18.3.1",

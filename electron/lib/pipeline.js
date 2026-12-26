@@ -14,7 +14,7 @@ const chat = require("./chat");
 const { generateClipMeta } = require("./meta-agent");
 const { generateHookWav } = require("./tts");
 const accountsStore = require("./accounts");
-const { rulesFromSettings, applyCampaignRules } = require("./campaign-rules");
+const { rulesFromSettings, applyCampaignRules, campaignTopics, normalizeTags } = require("./campaign-rules");
 
 /* Altyazı yerel ayarı: dil kodundan bölge koduna (tr → tr-TR). */
 const CAPTION_LOCALES = {
@@ -1294,6 +1294,9 @@ async function runPipeline({ payload, settings, emit }) {
           if (meta?.title) clip.title = meta.title;
           if (meta?.description) clip.description = meta.description;
           if (Array.isArray(meta?.hashtags) && meta.hashtags.length) clip.hashtags = meta.hashtags;
+          if (Array.isArray(meta?.tags) && meta.tags.length) clip.tags = meta.tags;
+          if (Array.isArray(meta?.visualTags) && meta.visualTags.length) clip.visualTags = meta.visualTags;
+          if (meta?.visualSummary) clip.visualSummary = meta.visualSummary;
           if (meta?.metaSource) clip.metaSource = meta.metaSource;
           if (typeof meta?.visualAnalyzed === "boolean") clip.visualAnalyzed = meta.visualAnalyzed;
           if (meta?.visionModel) clip.visionModel = meta.visionModel;
@@ -1345,9 +1348,15 @@ async function runPipeline({ payload, settings, emit }) {
         .map((c, i) => {
           const start = clamp(c.start, 0, Math.max(0, duration - 1));
           const end = clamp(c.end, start + 1, duration || start + target);
-          const text = `${baseName} — en iyi bölüm ${i + 1}`;
+          const clock = (t) => `${Math.floor(Math.max(0, t) / 60)}:${String(Math.round(Math.max(0, t) % 60)).padStart(2, "0")}`;
+          const topics = campaign ? campaignTopics(campaignRules) : [];
+          const rotated = topics.length ? [...topics.slice(i % topics.length), ...topics.slice(0, i % topics.length)] : [];
+          const topicText = rotated.slice(0, 2).join(" ") || baseName;
+          const text = `${campaignRules.brand || baseName} — ${topicText} · ${clock(start)}`;
           const sentence = { text, start, end, words: [], confidence: 0 };
-          const clipHashtags = campaignHashtags.length ? campaignHashtags.slice(0, 12) : ["#kesit", "#shorts", "#reels", "#clip"];
+          const clipHashtags = campaign
+            ? normalizeTags([...campaignRules.hashtags, ...rotated.slice(0, 3).map((t) => `#${t}`), "#kesit", "#shorts"], 12)
+            : ["#kesit", "#shorts", "#reels", "#clip"];
           return {
             index: i + 1,
             start,
@@ -1356,10 +1365,12 @@ async function runPipeline({ payload, settings, emit }) {
             text,
             sentences: [sentence],
             words: [],
-            title: `${baseName} — bölüm ${i + 1}`,
-            description: noSpeech
-              ? "Konuşma algılanamadığı için sahne/görsel akışına göre otomatik seçildi."
-              : "Uygun konuşma penceresi bulunamadığı için sahne/görsel akışına göre otomatik seçildi.",
+            title: campaign
+              ? `${campaignRules.brand || baseName} · ${topicText}`
+              : `${baseName} · sahne ${clock(start)}`,
+            description: campaign
+              ? `${campaignRules.title || campaignRules.brand || baseName} için ${topicText} anı (${clock(start)}–${clock(end)}).`
+              : `Sahne/görsel akışına göre ${clock(start)}–${clock(end)} aralığında seçilen klip.`,
             hashtags: clipHashtags,
             score: 1,
             signals: [{ key: "visual", label: noSpeech ? "Görsel/sahne modu" : "Görsel fallback", value: 1 }],
@@ -1382,7 +1393,7 @@ async function runPipeline({ payload, settings, emit }) {
        her bölünen klip kampanya kurallarına göre son kez işlenir. */
     if (campaign) {
       for (const clip of clips) applyCampaignRules(clip, campaignRules);
-      emit({ type: "log", message: `Kampanya kuralları ${clips.length} klip için uygulandı (${campaignRules.hashtags.length} hashtag, ${campaignRules.keywords.length} anahtar kelime).` });
+      emit({ type: "log", message: `${campaignRules.brand || campaignRules.title || "Kampanya"} konusuna göre ${clips.length} klip için ayrı başlık/açıklama/etiket/hashtag üretildi (${campaignRules.hashtags.length} zorunlu hashtag, ${campaignRules.keywords.length} anahtar kelime).` });
     }
     emit({ type: "log", message: `${clips.length} klip seçildi · ${AGENTS.length} yerel ajan çalıştı.` });
     progress("select", 1);

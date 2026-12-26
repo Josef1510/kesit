@@ -79,7 +79,7 @@ jobs:
       - name: Upload portable exe
         uses: actions/upload-artifact@v4
         with:
-          name: Kesit-Portable-Windows-v0.9.4
+          name: Kesit-Portable-Windows-v0.9.5
           path: |
             release/*.exe
             dist/*.exe

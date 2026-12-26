@@ -4,9 +4,10 @@
  * Kesit — Kampanya kural motoru (tamamen yerel).
  *
  * Konuşma/transkript olup olmasına bakmaz: sahne/görsel fallback ile üretilen
- * klipler dâhil HER klip için kampanya brief'inden zorunlu hashtag, anahtar
- * kelime, süre aralığı ve caption kurallarını uygular; başlık, açıklama,
- * etiket ve kural kontrolü üretir.
+ * klipler dâhil HER klip için seçili kampanyanın konusuna özgü başlık, açıklama,
+ * etiket, hashtag, zorunlu kelime, süre aralığı ve caption kurallarını uygular.
+ * Her klip farklı (bölüm 1 / bölüm 2 kopyası değil), kendi anına ve kampanya
+ * brief'ine göre farklı metadata alır.
  */
 
 const STOPWORDS = new Set([
@@ -15,12 +16,27 @@ const STOPWORDS = new Set([
   "tiktok", "instagram", "youtube", "reels", "the", "and", "for", "with", "from",
   "your", "our", "new", "best", "top", "pool", "event", "series", "edition", "views",
   "klipler", "kampanya", "için", "ve", "ile", "bir", "görüntülenme", "ödeme", "saniye",
-  "caption", "include", "mention", "must", "required", "put", "use", "hashtag", "hashtags",
-  "title", "tag", "tags", "submit", "post", "etiket", "açıklama", "zorunlu", "başlık",
-  "paylaş", "seconds", "second", "sec", "sn", "minute", "minutes", "dakika", "approved",
+  "caption", "include", "mention",
+  "must", "required", "put", "use", "hashtag", "hashtags", "title", "tag", "tags",
+  "submit", "post", "etiket", "açıklama", "zorunlu", "başlık", "paylaş", "seconds",
+  "second", "sec", "sn", "minute", "minutes", "dakika", "approved",
+  "bölüm", "en", "iyi", "kesit", "short", "algılanamadığı", "konuşma", "otomatik",
+  "sahne", "görsel", "akışına", "göre", "seçildi", "uygun", "penceresi", "bulunamadı",
+  "video", "oluşturuldu", "bu", "şu", "da", "de", "ki", "ne", "nasıl", "çok", "daha",
+  "sonra", "önce", "şimdi", "bugün", "gerçekten", "sadece", "bence", "evet", "hayır",
+  "yayın", "kanal", "abone", "beğen", "yorum", "izleyici", "izlenme", "paylaşım",
+  "öne", "çıkan", "çarpıcı", "vurgulu", "kritik", "unutulmaz", "özet", "anları", "an", "kısa",
+  "some", "make", "makes", "made", "this", "that", "these", "those", "brings", "bring", "into",
+  "through", "they", "them", "their", "there", "when", "what", "which", "will", "would", "about",
+  "more", "than", "then", "very", "just", "like", "only", "also", "over", "under", "after",
+  "before", "while", "because", "its", "has", "have", "had", "are", "was", "were", "been",
+  "being", "can", "could", "should", "may", "might", "not", "but", "of", "to", "as", "an",
+  "is", "it", "be", "or", "do", "does", "did", "so", "if", "up", "out", "get", "got", "one",
+  "two", "used", "using", "want", "needs", "need", "every", "each", "other", "another", "own",
 ]);
 
 const RULE_LINE = /caption|include|mention|must|required|put|use|hashtag|title|tag|submit|post|etiket|açıklama|zorunlu|başlık|paylaş/i;
+const PLACEHOLDER = /(?:en iyi bölüm|bölüm)\s*\d+|Konuşma algılanamadığı için sahne\/görsel akışına göre otomatik seçildi|Uygun konuşma penceresi bulunamadığı için sahne\/görsel akışına göre otomatik seçildi/gi;
 
 function clean(text) {
   return String(text || "").replace(/\s+/g, " ").replace(/[“”"']/g, '"').trim();
@@ -139,8 +155,6 @@ function rulesFromSettings(settings = {}, info = {}) {
   };
 }
 
-const PLACEHOLDER = /(?:en iyi bölüm|bölüm)\s*\d+|Konuşma algılanamadığı için sahne\/görsel akışına göre otomatik seçildi|Uygun konuşma penceresi bulunamadığı için sahne\/görsel akışına göre otomatik seçildi/gi;
-
 function stripPlaceholder(text) {
   return clean(String(text || "").replace(PLACEHOLDER, " "))
     .replace(/[\s—–-]{2,}/g, " ")
@@ -160,77 +174,185 @@ function clipTextOf(clip) {
   ].join(" "));
 }
 
+/* --------------------- Kampanya konusuna göre klip metadata --------------------- */
+
+function titleCase(s) {
+  return String(s || "").replace(/(^|\s)(\p{L})/gu, (_m, p1, c) => p1 + c.toLocaleUpperCase("tr-TR"));
+}
+
+function fmtClock(seconds) {
+  const n = Math.max(0, Math.round(Number(seconds) || 0));
+  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
+}
+
+function tokens(text, limit = 12) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of stripPlaceholder(text).toLocaleLowerCase("tr-TR")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/#([A-Za-z0-9_çğıöşüÇĞİÖŞÜ]{2,32})/g, "$1")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)) {
+    if (raw.length < 4 || raw.length > 26 || /^\d+$/.test(raw) || STOPWORDS.has(raw) || seen.has(raw)) continue;
+    seen.add(raw);
+    out.push(raw);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/* Seçili kampanyanın brief'inden konu kelimeleri (sıralı, tekrarsız).
+   Bileşik hashtag/anahtar kelimeleri (ör. CloudGirl) parçalamadan korur. */
+function campaignTopics(rules) {
+  if (!rules) return [];
+  const brandKeys = new Set(tokens(rules.brand || "", 6));
+  const cleanPhrase = (t) => t.length >= 4 && !brandKeys.has(t) && !STOPWORDS.has(t)
+    /* "CliprAgency" gibi marka adının bitişik yazılmış hâlini konu kelimesi saymayalım. */
+    && !(brandKeys.size > 1 && [...brandKeys].every((b) => t.includes(b)));
+  const tagPhrases = (rules.hashtags || []).map((t) => keyOf(t)).filter(cleanPhrase);
+  const keywordPhrases = (rules.keywords || []).map((k) => keyOf(k)).filter(cleanPhrase);
+  const extra = tokens([
+    rules.captionHint || "",
+    rules.title || "",
+    rules.brief || "",
+  ].join(" "), 16).filter((t) => !brandKeys.has(t) && !STOPWORDS.has(t)
+    && ![...tagPhrases, ...keywordPhrases].some((p) => p.includes(t)));
+  return [...new Set([...tagPhrases, ...extra, ...keywordPhrases])].slice(0, 12);
+}
+
+/* Klibin kendi anına ait ipuçları: konuşma, görsel etiket/özet, üretilen taslak metin. */
+function clipSignals(clip) {
+  const speech = clipTextOf(clip);
+  const visualTags = Array.isArray(clip?.visualTags) ? clip.visualTags.filter(Boolean) : [];
+  const visualSummary = stripPlaceholder(clip?.visualSummary || clip?.visual || "");
+  const ownTokens = tokens([speech, visualSummary, visualTags.join(" "),
+    stripPlaceholder(clip?.title || ""), stripPlaceholder(clip?.description || "")].join(" "), 12);
+  return { speech, visualTags, visualSummary, ownTokens };
+}
+
+function angleFor(index) {
+  return ["öne çıkan an", "çarpıcı sahne", "kısa özet", "vurgulu an", "kritik an", "unutulmaz an"]
+    [(Math.max(1, Number(index) || 1) - 1) % 6];
+}
+
+function rotate(arr, offset) {
+  if (!arr.length) return [];
+  const start = ((offset % arr.length) + arr.length) % arr.length;
+  return [...arr.slice(start), ...arr.slice(0, start)];
+}
+
+/* Her klip için kampanya + klibin kendi konusundan türetilen özgün özne. */
+function subjectOf(clip, rules, index) {
+  const sig = clipSignals(clip);
+  const topics = campaignTopics(rules);
+  const offset = Math.max(0, (Number(index) || 1) - 1);
+  const rotated = rotate(topics.length ? topics : (rules.keywords || []), offset);
+
+  let phrase = "";
+  if (sig.speech) {
+    const sentence = stripPlaceholder(sig.speech.split(/(?<=[.!?])\s+/)[0] || sig.speech);
+    phrase = titleCase(sentence.split(/\s+/).slice(0, 9).join(" "));
+  } else if (sig.visualSummary || sig.visualTags.length) {
+    const vis = sig.visualTags.slice(0, 3).join(", ");
+    phrase = vis ? `Görüntüde ${vis} öne çıkıyor` : titleCase(sig.visualSummary.split(/\s+/).slice(0, 8).join(" "));
+  } else if (rotated.length) {
+    phrase = titleCase(rotated.slice(0, 2).join(" "));
+  } else {
+    phrase = titleCase(rules.title || rules.brand || "Kampanya");
+  }
+  return {
+    phrase,
+    sig,
+    topics,
+    rotated,
+    angle: angleFor(index),
+    time: fmtClock(clip?.start),
+  };
+}
+
 function buildTitle(clip, rules) {
-  const generated = stripPlaceholder(clip.title || "");
-  const speech = stripPlaceholder(clipTextOf(clip));
-  const placeholderText = stripPlaceholder(clip?.text);
-  const generic = !generated
-    || /^kesit\b|^\S+\s*—\s*bölüm/i.test(generated)
-    || generated === speech
-    || (Boolean(placeholderText) && generated === placeholderText);
-  const subject = rules.captionHint
-    ? stripPlaceholder(rules.captionHint.replace(/#\S+/g, "").replace(/[“”"'+]/g, " ")).split(/\s+/).slice(0, 5).join(" ")
-    : (rules.keywords.slice(0, 3).join(" "));
-  let title = generated;
-  if (generic) {
-    const fromSpeech = speech.split(/(?<=[.!?])\s+/)[0] || "";
-    title = fromSpeech.length > 14 && !/—\s*$/.test(fromSpeech) ? fromSpeech
-      : subject ? `${subject} · klip ${clip.index || 1}`
-        : (rules.title || `${rules.brand || "Kampanya"} klip ${clip.index || 1}`);
+  const index = Number(clip?.index) || 1;
+  const subj = subjectOf(clip, rules, index);
+  const brand = String(rules.brand || "").trim();
+  const speechOrVisual = Boolean(subj.sig.speech || subj.sig.visualSummary || subj.sig.visualTags.length);
+  let title = subj.phrase;
+  if (!speechOrVisual && subj.rotated.length) {
+    /* Konuşmasız kliplerde başlık kampanya konusundan ve klip açısından türetilir. */
+    title = titleCase(subj.rotated.slice(0, 2).join(" "));
   }
-  if (rules.brand) {
-    const b = rules.brand.toLocaleLowerCase("tr-TR");
-    if (!title.toLocaleLowerCase("tr-TR").includes(b)) {
-      const prefixed = `${rules.brand} — ${title}`;
-      title = prefixed.length <= 90 ? prefixed : title;
-    }
+  const brandLower = brand.toLocaleLowerCase("tr-TR");
+  if (brand && !title.toLocaleLowerCase("tr-TR").includes(brandLower)) {
+    const withBrand = `${brand} · ${title}`;
+    title = withBrand.length <= 90 ? withBrand : `${brand} — ${subj.rotated[0] || subj.angle}`;
   }
-  return title.length > 90 ? `${title.slice(0, 87).replace(/\s+\S*$/, "")}...` : title;
+  /* Aynı kampanyadaki kliplerin birbirinin kopyası olmaması için açı/zaman imzası. */
+  if (!title.toLocaleLowerCase("tr-TR").includes(subj.angle)) {
+    const withAngle = `${title} · ${subj.angle}`;
+    if (withAngle.length <= 88) title = withAngle;
+  }
+  title = clean(title).slice(0, 90);
+  return title || `${brand || "Kesit"} · ${subj.angle}`;
 }
 
 function buildDescription(clip, rules) {
-  /* Ses/görsel fallback'ın teknik açıklamasını ve jenerik bölüm adını kampanya metnine taşımayalım. */
-  let base = stripPlaceholder(clip.description || "");
-  if (!base || base === stripPlaceholder(clipTextOf(clip))) {
-    const speech = stripPlaceholder(clipTextOf(clip));
-    base = speech && !/^kesit\b/i.test(speech) ? speech.slice(0, 220)
-      : (rules.captionHint
-        || rules.brief.split(/[\n.!?]+/).map(stripPlaceholder).find((s) => s.length > 24)
-        || rules.title
-        || "").slice(0, 220);
+  const index = Number(clip?.index) || 1;
+  const subj = subjectOf(clip, rules, index);
+  const parts = [];
+  if (subj.sig.speech) {
+    const sentence = stripPlaceholder(subj.sig.speech.split(/(?<=[.!?])\s+/).slice(0, 2).join(" "));
+    if (sentence) parts.push(sentence.length > 200 ? `${sentence.slice(0, 197)}...` : sentence);
+  } else if (subj.sig.visualSummary || subj.sig.visualTags.length) {
+    const vis = subj.sig.visualTags.slice(0, 3).join(", ");
+    parts.push(subj.sig.visualSummary
+      ? `${subj.sig.visualSummary.slice(0, 180).replace(/[.!?]+$/, "")}.`
+      : `Görüntüde ${vis} öne çıkıyor.`);
+    if (rules.title || rules.brand) parts.push(`${rules.title || rules.brand} klibi · ${subj.angle} (${subj.time}).`);
+  } else {
+    const topic = subj.rotated.slice(0, 3).join(" · ");
+    parts.push(`${titleCase(topic || rules.captionHint || rules.title || rules.brand)} — ${subj.angle} (${subj.time}).`);
+    if (rules.title && rules.title !== topic) parts.push(`${rules.title} için kısa klip.`);
   }
-  const parts = [base];
-  const combined = () => `${parts.join(" ")}`.toLocaleLowerCase("tr-TR");
-  const missing = rules.keywords.filter((k) => !combined().includes(k.toLocaleLowerCase("tr-TR")));
-  if (missing.length) parts.push(missing.slice(0, 6).join(" · "));
+  const combined = () => parts.join(" ").toLocaleLowerCase("tr-TR");
   if (rules.captionHint) {
-    const hintWords = rules.captionHint.toLocaleLowerCase("tr-TR").replace(/[^\p{L}\p{N}\s]/gu, " ")
-      .split(/\s+/).filter((w) => w.length >= 4 && !STOPWORDS.has(w));
-    const hits = hintWords.filter((w) => combined().includes(w)).length;
-    if (hintWords.length && hits < Math.min(2, hintWords.length)) {
-      parts.push(`Caption kuralı: ${rules.captionHint}`);
+    const hintTokens = tokens(rules.captionHint, 6);
+    const hits = hintTokens.filter((t) => combined().includes(t)).length;
+    if (hintTokens.length && hits === 0) {
+      parts.push(titleCase(rules.captionHint));
     }
   }
-  if (rules.url && !parts.join(" ").includes(rules.url)) {
-    parts.push(`Kampanya: ${rules.url}`);
-  }
+  const missing = rules.keywords.filter((k) => !combined().includes(k.toLocaleLowerCase("tr-TR")));
+  if (missing.length) parts.push(missing.slice(0, 6).join(" · "));
+  if (rules.url && !parts.join(" ").includes(rules.url)) parts.push(`Kampanya: ${rules.url}`);
   return parts.join(" ").replace(/\s{2,}/g, " ").trim().slice(0, 620);
 }
 
+function buildHashtags(clip, rules) {
+  const index = Number(clip?.index) || 1;
+  const subj = subjectOf(clip, rules, index);
+  const raw = [
+    ...(rules.hashtags || []),
+    ...subj.sig.ownTokens.slice(0, 4),
+    ...rotate(subj.topics.length ? subj.topics : (rules.keywords || []), index - 1).slice(0, 4),
+    ...(clip?.hashtags || []),
+    "#kesit", "#shorts", "#reels",
+  ];
+  return normalizeTags(raw, 12);
+}
+
 function buildTags(clip, rules) {
-  const speechTokens = stripPlaceholder(clipTextOf(clip)).toLocaleLowerCase("tr-TR")
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .split(/\s+/).filter((w) => w.length >= 4 && !STOPWORDS.has(w));
+  const index = Number(clip?.index) || 1;
+  const subj = subjectOf(clip, rules, index);
   const out = [];
   const seen = new Set();
-  for (const raw of [...rules.keywords, ...speechTokens, ...(rules.hashtags || []).map((t) => t.replace(/^#/, ""))]) {
+  const add = (raw) => {
     const t = clean(raw).replace(/^#/, "").replace(/\s+/g, "").toLocaleLowerCase("tr-TR");
-    if (t.length < 3 || t.length > 26 || seen.has(t)) continue;
+    if (t.length < 3 || t.length > 26 || seen.has(t)) return;
     seen.add(t);
     out.push(t);
-    if (out.length >= 12) break;
-  }
-  return out;
+  };
+  for (const k of [...(rules.keywords || []), ...subj.sig.ownTokens.slice(0, 4),
+    ...subj.rotated.slice(0, 4), ...(subj.sig.visualTags || [])]) add(k);
+  return out.slice(0, 12);
 }
 
 function checkClipRules(clip, rules) {
@@ -262,12 +384,13 @@ function checkClipRules(clip, rules) {
   };
 }
 
-/* Konuşma olup olmamasından bağımsız olarak klip metadata'sını kurala göre kesinleştirir. */
+/* Konuşma olup olmamasından bağımsız olarak klip metadata'sını seçili kampanyanın
+   konusuna ve klibin kendi anına göre kesinleştirir. */
 function applyCampaignRules(clip, rules) {
   if (!rules?.enabled) return clip;
   clip.title = buildTitle(clip, rules);
   clip.description = buildDescription(clip, rules);
-  clip.hashtags = normalizeTags([...rules.hashtags, ...(clip.hashtags || [])]).slice(0, 14);
+  clip.hashtags = buildHashtags(clip, rules);
   clip.tags = buildTags(clip, rules);
   clip.campaignRuleCheck = checkClipRules(clip, rules);
   return clip;
@@ -281,4 +404,9 @@ module.exports = {
   rulesFromSettings,
   checkClipRules,
   applyCampaignRules,
+  campaignTopics,
+  buildTitle,
+  buildDescription,
+  buildHashtags,
+  buildTags,
 };
