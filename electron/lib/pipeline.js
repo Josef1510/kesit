@@ -14,7 +14,7 @@ const chat = require("./chat");
 const { generateClipMeta } = require("./meta-agent");
 const { generateHookWav } = require("./tts");
 const accountsStore = require("./accounts");
-const { rulesFromSettings, applyCampaignRules, campaignTopics, normalizeTags } = require("./campaign-rules");
+const { rulesFromSettings, applyCampaignRules, checkClipRules, campaignTopics, normalizeTags } = require("./campaign-rules");
 
 /* Altyazı yerel ayarı: dil kodundan bölge koduna (tr → tr-TR). */
 const CAPTION_LOCALES = {
@@ -1731,6 +1731,7 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
       title: String(edit?.title || `Manuel Klip ${nextIndex}`).trim(),
       description: String(edit?.description || "").trim(),
       hashtags: Array.isArray(edit?.hashtags) ? edit.hashtags : [],
+      tags: Array.isArray(edit?.tags) ? edit.tags : [],
       altTitles: [],
       reasons: ["Manuel olarak seçildi"],
       words: [],
@@ -1781,6 +1782,9 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
   const hashtags = Array.isArray(edit?.hashtags)
     ? edit.hashtags.map((tag) => String(tag || "").trim()).filter(Boolean)
     : (old.hashtags || []);
+  const tags = Array.isArray(edit?.tags)
+    ? [...new Set(edit.tags.map((tag) => String(tag || "").trim().replace(/^#/, "").toLocaleLowerCase("tr-TR")).filter(Boolean))].slice(0, 12)
+    : (old.tags || []);
   const coverTime = Number.isFinite(Number(edit?.coverTime)) ? Number(edit.coverTime) : null;
 
   const clip = {
@@ -1796,6 +1800,7 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
     title: String(edit?.title ?? old.title ?? "").trim() || old.title || "Klip",
     description: String(edit?.description ?? old.description ?? "").trim(),
     hashtags,
+    tags,
     captions,
     captionTiming,
     coverTime,
@@ -1837,6 +1842,7 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
     title: rendered.title,
     description: rendered.description,
     hashtags: rendered.hashtags,
+    tags: rendered.tags || tags,
     words: renderedBundle.finalWords || [],
     sentences: renderedBundle.finalSentences || [],
     captions: rendered.captions !== false,
@@ -1895,7 +1901,26 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
       ...summary.campaign,
     });
     applyCampaignRules(updated, rules);
-    applyCampaignRules(resultClip, rules);
+    /* Editörde kullanıcının elle değiştirdiği alanları kampanya motoru ezmesin;
+       yine de kural kontrolü güncel hâliyle yapılsın. */
+    const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+    const keep = {
+      title: edit?.title !== undefined && String(edit.title).trim() !== String(old.title || "").trim(),
+      description: edit?.description !== undefined && String(edit.description).trim() !== String(old.description || "").trim(),
+      hashtags: Array.isArray(edit?.hashtags) && !same(edit.hashtags, old.hashtags),
+      tags: Array.isArray(edit?.tags) && !same(
+        (edit.tags || []).map((t) => String(t || "").trim().replace(/^#/, "").toLocaleLowerCase("tr-TR")),
+        (old.tags || []).map((t) => String(t || "").trim().toLocaleLowerCase("tr-TR"))
+      ),
+    };
+    for (const field of ["title", "description", "hashtags", "tags"]) {
+      if (keep[field]) {
+        updated[field] = clip[field];
+        resultClip[field] = clip[field];
+      }
+    }
+    updated.campaignRuleCheck = checkClipRules(updated, rules);
+    resultClip.campaignRuleCheck = updated.campaignRuleCheck;
     summary.clips[createNew ? summary.clips.length - 1 : index] = updated;
     fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
   }

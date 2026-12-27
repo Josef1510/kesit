@@ -2,13 +2,37 @@ import React, { useEffect, useMemo, useState } from "react";
 import Icon from "../lib/icons.jsx";
 import { AGENT_INFO, EXPORT_PRESETS } from "../lib/constants.js";
 import { fmtDuration, fmtSize, shortName } from "../lib/format.js";
-import { campaignRulesFrom, checkClipRules } from "../lib/campaign-helpers.js";
+import { campaignRulesFrom, checkClipRules, buildCaptionPackage, PLATFORM_LIMITS } from "../lib/campaign-helpers.js";
 
 function clipCopyText(clip) {
   return [clip.title, "", clip.description || "", "", (clip.hashtags || []).join(" ")]
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+function localRules(camp, settings) {
+  const fromCamp = campaignRulesFrom(camp, null);
+  return {
+    ...fromCamp,
+    enabled: true,
+    brand: settings?.campaignBrand || fromCamp.brand,
+    brief: settings?.campaignBrief || fromCamp.brief,
+    hashtags: [...new Set([
+      ...parseHashtagsClient(settings?.campaignHashtags || ""),
+      ...fromCamp.hashtags,
+    ])].slice(0, 12),
+    keywords: [
+      ...fromCamp.keywords,
+      ...String(settings?.campaignKeywords || "").split(/[,\n;]/).map((s) => s.trim().toLocaleLowerCase("tr-TR")).filter(Boolean),
+    ].filter(Boolean).slice(0, 10),
+    url: camp?.url || "",
+  };
+}
+
+function parseHashtagsClient(text) {
+  return [...String(text || "").matchAll(/#([A-Za-z0-9_çğıöşüÇĞİÖŞÜ]{2,32})/g)]
+    .map((m) => `#${m[1]}`).slice(0, 12);
 }
 
 function SafeImg({ src, alt, className = "", fallback = "K" }) {
@@ -18,7 +42,7 @@ function SafeImg({ src, alt, className = "", fallback = "K" }) {
   return <img className={className} src={src} alt={alt || ""} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
-export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace, onOpenLink, onFixRules, onDeliveryStatus, onDeliveryNote }) {
+export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace, onOpenLink, onFixRules, onRefreshMeta, onDeliveryStatus, onDeliveryNote }) {
   const clips = useMemo(
     () => [...(result.clips || [])].sort((a, b) => (b.score || 0) - (a.score || 0)),
     [result.clips]
@@ -35,6 +59,11 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
   const [template, setTemplate] = useState(settings?.fileNameTemplate || "{platform}-{index}-{title}");
   const [exportOpen, setExportOpen] = useState(false);
   const [deliveryNote, setDeliveryNote] = useState("");
+  const [captionOpen, setCaptionOpen] = useState(true);
+  const [captionPlatform, setCaptionPlatform] = useState("genel");
+  const [captionCopied, setCaptionCopied] = useState(null);
+  const [captionData, setCaptionData] = useState(null);
+  const [metaBusy, setMetaBusy] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -89,6 +118,77 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
     }
   };
 
+  const copyThing = async (text, key) => {
+    if (!text) return;
+    try {
+      await window.kesit?.clipboardWrite(text);
+      setCaptionCopied(key);
+      setTimeout(() => setCaptionCopied(null), 1800);
+    } catch { /* pano yazılamadı */ }
+  };
+
+  const reloadCaptions = async () => {
+    if (!result.projectDir) return;
+    try {
+      const response = await window.kesit?.projectCaptions?.(result.projectDir);
+      if (response?.ok) {
+        setCaptionData(response);
+        return;
+      }
+    } catch { /* yerel hesaplama kullanılır */ }
+    const rules = localRules(result.campaignInfo, settings);
+    setCaptionData({
+      rules,
+      packages: (result.clips || []).map((clip) => ({
+        index: Number(clip.index),
+        variants: Object.keys(PLATFORM_LIMITS).map((p) => buildCaptionPackage(clip, rules, p)),
+      })),
+    });
+  };
+
+  useEffect(() => {
+    if (!clips.length) { setCaptionData(null); return undefined; }
+    let alive = true;
+    (async () => {
+      if (!result.projectDir) return;
+      try {
+        const response = await window.kesit?.projectCaptions?.(result.projectDir);
+        if (alive) {
+          setCaptionData(response?.ok ? response : {
+            rules: localRules(result.campaignInfo, settings),
+            packages: clips.map((clip) => ({
+              index: Number(clip.index),
+              variants: Object.keys(PLATFORM_LIMITS).map((p) => buildCaptionPackage(clip, localRules(result.campaignInfo, settings), p)),
+            })),
+          });
+        }
+      } catch {
+        if (alive) {
+          const rules = localRules(result.campaignInfo, settings);
+          setCaptionData({
+            rules,
+            packages: clips.map((clip) => ({
+              index: Number(clip.index),
+              variants: Object.keys(PLATFORM_LIMITS).map((p) => buildCaptionPackage(clip, rules, p)),
+            })),
+          });
+        }
+      }
+    })();
+    return () => { alive = false; };
+  }, [result.projectDir, result.clips, result.campaignInfo, settings?.campaignBrief, settings?.campaignHashtags, settings?.campaignKeywords, settings?.campaignBrand, settings?.campaignEnabled, clips.length]);
+
+  const refreshMeta = async () => {
+    if (!onRefreshMeta || metaBusy) return;
+    setMetaBusy(true);
+    try {
+      await onRefreshMeta();
+      await reloadCaptions();
+    } finally {
+      setMetaBusy(false);
+    }
+  };
+
   useEffect(() => {
     setSelected(0);
   }, [result.projectDir]);
@@ -119,6 +219,11 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
   const totalBytes = clips.reduce((sum, clip) => sum + (clip.sizeBytes || 0), 0);
   const ratio = settings?.aspect || "9:16";
   const resolution = settings?.resolution || "1080p";
+  const activeClip = clips[Math.min(selected, Math.max(0, clips.length - 1))];
+  const activeEntry = activeClip && captionData?.packages?.find((p) => Number(p.index) === Number(activeClip.index));
+  const activePkg = activeEntry?.variants?.find((v) => v.platform === captionPlatform)
+    || (activeClip ? buildCaptionPackage(activeClip, captionData?.rules || localRules(result.campaignInfo, settings), captionPlatform) : null);
+  const captionRules = captionData?.rules || localRules(result.campaignInfo, settings);
 
   return (
     <div className="results-page">
@@ -176,6 +281,17 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
           >
             <Icon name="spark" size={16} /> {kitBusy ? "Hazırlanıyor…" : (result.campaignInfo ? "Kampanya teslim kiti" : "Yayın kiti")}
           </button>
+          {(result.campaignInfo || captionRules?.enabled) && onRefreshMeta ? (
+            <button
+              type="button"
+              className="btn subtle"
+              onClick={refreshMeta}
+              disabled={!clips.length || metaBusy}
+              title="Güncel kampanya kurallarıyla tüm kliplerin başlık, açıklama, hashtag ve etiketini yeniden üret"
+            >
+              <Icon name="refresh" size={16} /> {metaBusy ? "Yenileniyor…" : "Metinleri yenile"}
+            </button>
+          ) : null}
           <button type="button" className="btn subtle" onClick={() => onReveal(result.projectDir)}>
             <Icon name="folder" size={16} /> Klasörü aç
           </button>
@@ -344,6 +460,130 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
         );
       })() : null}
 
+      {activePkg ? (
+        <section className="copykit card">
+          <div className="copykit-head">
+            <div>
+              <div className="desk-kicker"><Icon name="copy" size={13} /> NE YAZMALIYIM? · HAZIR KOPYA PAKETİ</div>
+              <h2>Başlık, açıklama, hashtag ve etiket hazır</h2>
+              <p>Kampanya kuralları ve caption kalıbı her klipte birebir uygulanır. Tek tıkla kopyala, kampanya sayfasından gönder.</p>
+            </div>
+            <div className="copykit-head-actions">
+              {onKit ? (
+                <button type="button" className="btn tiny subtle" onClick={onKit} disabled={kitBusy}>
+                  <Icon name="file" size={13} /> {kitBusy ? "Hazırlanıyor…" : "Klip metinleri + uygunluk raporu"}
+                </button>
+              ) : null}
+              {onRefreshMeta ? (
+                <button type="button" className="btn tiny ghost" onClick={refreshMeta} disabled={metaBusy} title="Güncel kampanya ayarlarıyla tüm kliplerin metnini yeniden üret">
+                  <Icon name="refresh" size={13} /> {metaBusy ? "Yenileniyor…" : "Toplu metin yenile"}
+                </button>
+              ) : null}
+              <button type="button" className="btn tiny ghost" onClick={() => setCaptionOpen((v) => !v)} aria-label="Paneli aç/kapat">
+                <Icon name="chevron" size={14} className={captionOpen ? "down" : ""} />
+              </button>
+            </div>
+          </div>
+
+          {captionOpen ? (
+            <>
+              <div className="copykit-bar">
+                <div className="copykit-tabs">
+                  {Object.entries(PLATFORM_LIMITS).map(([id, info]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`copykit-tab ${captionPlatform === id ? "active" : ""}`}
+                      onClick={() => setCaptionPlatform(id)}
+                    >{info.label}</button>
+                  ))}
+                </div>
+                <div className="copykit-clip-picker">
+                  <span>Klip:</span>
+                  {clips.map((clip, i) => (
+                    <button
+                      key={clip.index}
+                      type="button"
+                      className={Number(activeClip?.index) === Number(clip.index) ? "active" : ""}
+                      onClick={() => setSelected(i)}
+                    >{i + 1}</button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="copykit-rules">
+                {captionRules?.captionTemplate ? (
+                  <span><b>Zorunlu caption kalıbı (birebir):</b> <code>{captionRules.captionTemplate}</code></span>
+                ) : null}
+                {captionRules?.hashtags?.length ? <span><b>Hashtag:</b> {captionRules.hashtags.join(" ")}</span> : null}
+                {captionRules?.keywords?.length ? <span><b>Anahtar kelime:</b> {captionRules.keywords.slice(0, 8).join(", ")}</span> : null}
+                {captionRules?.duration ? <span><b>Süre:</b> {captionRules.duration.min}-{captionRules.duration.max} sn</span> : null}
+                {captionRules?.url ? <a href={captionRules.url} target="_blank" rel="noreferrer"><b>Hedef:</b> {captionRules.url}</a> : null}
+                <span className={`copykit-check ${activePkg.check?.ok ? "ok" : "warn"}`}>
+                  <Icon name={activePkg.check?.ok ? "check" : "alert"} size={12} />
+                  {activePkg.check?.ok ? "Bu klip kurallara uygun" : (activePkg.check?.notes || []).join(" · ")}
+                </span>
+              </div>
+
+              <div className="copykit-fields">
+                <div className="copykit-field">
+                  <div className="copykit-field-head">
+                    <label>Başlık <small>{activePkg.title.length}/{activePkg.limits.title}</small></label>
+                    <button type="button" className={`btn tiny ghost ${captionCopied === "title" ? "ok" : ""}`} onClick={() => copyThing(activePkg.title, "title")}>
+                      <Icon name={captionCopied === "title" ? "check" : "copy"} size={12} /> {captionCopied === "title" ? "Kopyalandı" : "Kopyala"}
+                    </button>
+                  </div>
+                  <div className="copykit-value">{activePkg.title}</div>
+                </div>
+                <div className="copykit-field">
+                  <div className="copykit-field-head">
+                    <label>Açıklama <small>{activePkg.description.length}/{activePkg.limits.description}</small></label>
+                    <button type="button" className={`btn tiny ghost ${captionCopied === "desc" ? "ok" : ""}`} onClick={() => copyThing(activePkg.description, "desc")}>
+                      <Icon name={captionCopied === "desc" ? "check" : "copy"} size={12} /> {captionCopied === "desc" ? "Kopyalandı" : "Kopyala"}
+                    </button>
+                  </div>
+                  <div className="copykit-value">{activePkg.description}</div>
+                </div>
+                <div className="copykit-two">
+                  <div className="copykit-field">
+                    <div className="copykit-field-head">
+                      <label>Hashtag <small>{activePkg.hashtags.length}/{activePkg.limits.hashtags}</small></label>
+                      <button type="button" className={`btn tiny ghost ${captionCopied === "tags" ? "ok" : ""}`} onClick={() => copyThing(activePkg.hashtags.join(" "), "tags")}>
+                        <Icon name={captionCopied === "tags" ? "check" : "copy"} size={12} /> {captionCopied === "tags" ? "Kopyalandı" : "Kopyala"}
+                      </button>
+                    </div>
+                    <div className="copykit-value copykit-hashtags">{activePkg.hashtags.join(" ") || "—"}</div>
+                  </div>
+                  <div className="copykit-field">
+                    <div className="copykit-field-head">
+                      <label>Etiketler (arama / düzenleme) <small>{activePkg.tags?.length || 0}</small></label>
+                      <button type="button" className={`btn tiny ghost ${captionCopied === "keywords" ? "ok" : ""}`} onClick={() => copyThing((activePkg.tags || []).join(", "), "keywords")}>
+                        <Icon name={captionCopied === "keywords" ? "check" : "copy"} size={12} /> {captionCopied === "keywords" ? "Kopyalandı" : "Kopyala"}
+                      </button>
+                    </div>
+                    <div className="copykit-value copykit-meta-tags">{(activePkg.tags || []).join(", ") || "—"}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="copykit-actions">
+                <button
+                  type="button"
+                  className={`btn primary ${captionCopied === "all" ? "ok" : ""}`}
+                  onClick={() => copyThing(activePkg.text, "all")}
+                >
+                  <Icon name={captionCopied === "all" ? "check" : "copy"} size={15} />
+                  {captionCopied === "all" ? "Paket kopyalandı" : "Tümünü kopyala (başlık + açıklama + hashtag)"}
+                </button>
+                <button type="button" className="btn subtle" onClick={() => onEdit?.(activeClip)} disabled={!result.projectDir || !onEdit}>
+                  <Icon name="scissors" size={14} /> Bu klibin etiketlerini / metnini düzenle
+                </button>
+              </div>
+            </>
+          ) : null}
+        </section>
+      ) : null}
+
       <div className="result-strip">
         <div className="result-stat">
           <span>Oran</span>
@@ -429,6 +669,9 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
                 </div>
               ) : null}
               {clip.description ? <p className="result-desc">{clip.description}</p> : null}
+              {clip.tags?.length ? (
+                <div className="result-keywords"><span>Etiket:</span> {clip.tags.slice(0, 8).join(", ")}</div>
+              ) : null}
               {clip.campaignRuleCheck ? (
                 <div className={`clip-rule-check ${clip.campaignRuleCheck.ok ? "ok" : "warn"}`}>
                   <Icon name={clip.campaignRuleCheck.ok ? "check" : "alert"} size={12} />
@@ -481,6 +724,14 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
                 >
                   <Icon name={copied === clip.index ? "check" : "copy"} size={13} />
                   {copied === clip.index ? "Kopyalandı" : "Metin"}
+                </button>
+                <button
+                  type="button"
+                  className="btn tiny ghost"
+                  onClick={() => { setSelected(index); setCaptionOpen(true); document.querySelector(".copykit")?.scrollIntoView({ behavior: "smooth", block: "start" }); }}
+                  title="Bu klip için hazır yayın metnini ve platform varyantlarını aç"
+                >
+                  <Icon name="spark" size={13} /> Ne yazmalıyım?
                 </button>
                 {onDelete ? (
                   <button type="button" className="btn tiny ghost danger" onClick={() => onDelete(clip)} title="Klibi sil">

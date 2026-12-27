@@ -61,6 +61,8 @@ contextBridge.exposeInMainWorld("kesit", {
   manualClip: (dir, payload) => ipcRenderer.invoke("clip:manual", dir, payload),
   bulkReplace: (dir, find, replace) => ipcRenderer.invoke("project:bulkReplace", dir, find, replace),
   projectRules: (dir) => ipcRenderer.invoke("project:rules", dir),
+  projectCaptions: (dir) => ipcRenderer.invoke("project:captions", dir),
+  refreshMeta: (dir) => ipcRenderer.invoke("project:refreshMeta", dir),
   sceneList: (dir) => ipcRenderer.invoke("scene:list", dir),
   sceneThumbs: (dir, ids) => ipcRenderer.invoke("scene:thumbs", dir, ids),
   sceneRender: (dir, ids, options) => ipcRenderer.invoke("scene:render", dir, ids, options),

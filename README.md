@@ -49,6 +49,15 @@ benzerdir, görsel tasarım tamamen özgündür.
 > diğer adlar ilgili sahiplerinin ticari markalarıdır. Kesit bu platformlarla
 > bağlı değildir; logolar tanımlama amaçlı özgün geometrik temsillerdir.
 
+## Yeni (v0.9.6) — “Ne yazmalıyım?” hazır kopya paketi, caption kalıbı ve platform varyantları
+
+- **Klip başına hazır kopya paketi:** Sonuçlar sayfasında her klip için **“Ne yazmalıyım?”** paneli; başlık, açıklama, hashtag ve etiketler alan alan kopyalanabilir, **“Tümünü kopyala”** ile tek tıkda yapıştırılabilir. Zorunlu caption kalıbı, hashtag’ler, anahtar kelimeler, süre kuralı ve hedef bağlantı aynı panelde görünür.
+- **Brief caption kalıbı birebir:** Brief’teki `Caption: ...` satırı (veya zorunlu hashtag kalıbı) her klibin açıklamasına aynen yerleştirilir ve kural kontrolünde eksikse uyarılır.
+- **Platforma göre metin varyantları:** Genel / TikTok / Instagram Reels / YouTube Shorts / X / Twitter sekmeleri; karakter sınırlarına göre uyarlanır, zorunlu kalıp ve hashtag’ler korunur.
+- **Düzenlenebilir etiketler:** Editörde **Etiketler / anahtar kelimeler** alanı eklendi; Elle değiştirdiğin başlık, açıklama, hashtag ve etiketler kampanya motoru tarafından ezilmez, kural kontrolü güncel hâliyle yapılır. Sonuç kartlarında etiketler görünür.
+- **Klip bazlı metin dosyası + uygunluk raporu:** Yayın kitinde her klip için `klip-XX-yayin-metni.txt`, ayrıca `KAMPANYA-UYGUNLUK.csv` ve tek tık kopya butonlu `KAMPANYA-UYGUNLUK.html` üretilir.
+- **Toplu metin yenileme:** Ayarlardan kampanya brief’ini / kurallarını değiştirdiğinde **“Metinleri yenile”** ile mevcut projenin tüm kliplerinin başlık, açıklama, hashtag ve etiketleri videoları yeniden kodlamadan güncellenir.
+
 ## Yeni (v0.9.5) — her klip için kampanyaya özgü başlık, açıklama, etiket ve hashtag
 
 - **Konuya göre ayrı metadata:** Bölünen her klip için seçili kampanyanın brief’i, markası, zorunlu hashtag/anahtar kelimeleri ve klibin kendi konuşma/görsel anı birlikte kullanılır; “bölüm 1 / bölüm 2” kopyası veya “konuşma algılanamadı” gibi teknik metin üretilmez. Sessiz/ses akışsız ya da görsel fallback ile bölünen klipler de dâhil her klip farklı başlık, açıklama, etiket ve hashtag alır.
@@ -245,7 +254,7 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```bat
    git init
    git add .
-   git commit -m "Kesit v0.9.5 - Kampanyaya ozu klip metadata"
+   git commit -m "Kesit v0.9.6 - Hazir kopya paketi, caption kalibi ve platform varyantlari"
    ```
 2. GitHub’da yeni bir **public repository** oluştur, remote ekle ve push et:
    ```bat
@@ -255,10 +264,10 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```
 3. Sürüm etiketi oluştur:
    ```bat
-   git tag v0.9.5
-   git push origin v0.9.5
+   git tag v0.9.6
+   git push origin v0.9.6
    ```
-4. GitHub **Actions > Build Windows Portable** işi `v0.9.5` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.5.exe` **Releases** sayfasına yüklenir.
+4. GitHub **Actions > Build Windows Portable** işi `v0.9.6` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.6.exe` **Releases** sayfasına yüklenir.
    Workflow, `python-runtime/` ve `models/` klasörlerini CI sırasında oluşturur; bu büyük dosyalar repoya eklenmez (`.gitignore`).
    EXE; ffmpeg/ffprobe/yt-dlp, gömülü Python, Whisper modeli, demo videolar ve örnek projeyle birlikte paketlenir.
 5. Kullanıcılar **Releases** sayfasından EXE’yi indirip çift tıklar; kurulum/CMD/API anahtarı gerekmez.

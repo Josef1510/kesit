@@ -73,11 +73,13 @@ function parseDuration(text) {
 }
 
 /* Brief içindeki zorunlu hashtag, anahtar kelime, caption kuralı ve süreyi çıkarır. */
-function parseBriefRules(text, fallback = {}) {
+function parseBriefRules(text, fallbackInput = {}) {
+  const fallback = fallbackInput || {};
   const brief = String(text || "");
   const hashtags = normalizeTags(brief.match(/#([A-Za-z0-9_çğıöşüÇĞİÖŞÜ]{2,32})/g)?.map((t) => `#${t}`) || []);
   const keywords = [];
   let captionHint = "";
+  let captionTemplate = "";
 
   const scrub = (s) => s
     .replace(/https?:\/\/\S+/gi, " ")
@@ -90,7 +92,18 @@ function parseBriefRules(text, fallback = {}) {
     const s = clean(line);
     if (!s) continue;
     if (!captionHint && /caption\s*:/i.test(s)) {
-      captionHint = scrub(s.replace(/^.*?caption\s*:\s*/i, "")).replace(/[“”"']/g, "").replace(/\s{2,}/g, " ").slice(0, 180).trim();
+      const rawCaption = s.replace(/^.*?caption\s*:\s*/i, "");
+      captionHint = scrub(rawCaption).replace(/[“”"']/g, "").replace(/\s{2,}/g, " ").slice(0, 180).trim();
+      /* Birebir yapıştırılacak caption kalıbı: hashtag ve tırnaklı marka adı korunur,
+         süre/ödeme/rakam gibi teknik kısımlar ayıklanır. */
+      captionTemplate = clean(rawCaption
+        .replace(/https?:\/\/\S+/gi, " ")
+        .replace(/\$\s*[\d.,\s]+/g, " ")
+        .replace(/\b\d{1,3}\s*[-–]\s*\d{1,3}\s*(?:sn|saniye|sec|second|seconds)?\b/gi, " ")
+        .replace(/\b\d+(?:[.,]\d+)?\s*(?:sn|saniye|sec|second|seconds|k|m|%)\b/gi, " ")
+        .replace(/\b(?:include|mention|must|required|caption)\b/gi, " ")
+        .replace(/[“”]/g, '"')
+        .replace(/\s{2,}/g, " ")).slice(0, 140).trim();
     }
     if (!RULE_LINE.test(s)) continue;
     for (const q of s.matchAll(/"([^"]{2,48})"/g)) {
@@ -119,15 +132,21 @@ function parseBriefRules(text, fallback = {}) {
     if (tag && !hashtags.includes(tag)) hashtags.push(tag);
   }
 
+  const finalHashtags = hashtags.slice(0, 12);
   return {
-    hashtags: hashtags.slice(0, 12),
+    hashtags: finalHashtags,
     keywords: keywords.slice(0, 10),
     duration: parseDuration(brief) || fallback.duration || null,
     captionHint,
+    /* Açık caption satırı yoksa zorunlu hashtag'lerden / markadan kalıp üret. */
+    captionTemplate: captionTemplate || finalHashtags.slice(0, 3).join(" ")
+      || String(fallback.brand || "").trim(),
   };
 }
 
-function rulesFromSettings(settings = {}, info = {}) {
+function rulesFromSettings(settingsInput = {}, infoInput = {}) {
+  const settings = settingsInput || {};
+  const info = infoInput || {};
   const enabled = Boolean(settings.campaignEnabled);
   const brand = String(info.brand || info.organizationName || "").trim()
     || String(settings.campaignBrand || "").trim();
@@ -150,6 +169,7 @@ function rulesFromSettings(settings = {}, info = {}) {
     keywords,
     duration: parsed.duration,
     captionHint: parsed.captionHint,
+    captionTemplate: parsed.captionTemplate,
     targetLength: Number(settings.clipLength) || (parsed.duration
       ? Math.round((parsed.duration.min + parsed.duration.max) / 2) : 30),
   };
@@ -313,7 +333,11 @@ function buildDescription(clip, rules) {
     if (rules.title && rules.title !== topic) parts.push(`${rules.title} için kısa klip.`);
   }
   const combined = () => parts.join(" ").toLocaleLowerCase("tr-TR");
-  if (rules.captionHint) {
+  const template = clean(rules.captionTemplate || "");
+  if (template && !combined().includes(template.toLocaleLowerCase("tr-TR"))) {
+    /* Kampanya brief'indeki zorunlu caption kalıbı her klibin açıklamasında birebir durur. */
+    parts.unshift(template);
+  } else if (!template && rules.captionHint) {
     const hintTokens = tokens(rules.captionHint, 6);
     const hits = hintTokens.filter((t) => combined().includes(t)).length;
     if (hintTokens.length && hits === 0) {
@@ -367,9 +391,12 @@ function checkClipRules(clip, rules) {
   if (rules.duration) {
     durationOk = dur >= Math.max(5, rules.duration.min - 2) && dur <= rules.duration.max + 2;
   }
+  const captionTemplate = clean(rules.captionTemplate || "");
+  const captionOk = !captionTemplate || text.includes(captionTemplate.toLocaleLowerCase("tr-TR"));
   const notes = [];
   if (missingHashtags.length) notes.push(`Eksik hashtag: ${missingHashtags.join(" ")}`);
   if (missingKeywords.length) notes.push(`Eksik kelime: ${missingKeywords.slice(0, 4).join(", ")}`);
+  if (!captionOk) notes.push(`Eksik caption kalıbı: ${captionTemplate}`);
   if (durationOk === false) notes.push(`Süre ${Math.round(dur)} sn; kural ${rules.duration.min}-${rules.duration.max} sn`);
   if (!clip?.title || !clip?.description) notes.push("Başlık/açıklama eksik");
   return {
@@ -378,6 +405,8 @@ function checkClipRules(clip, rules) {
     durationOk,
     hashtagsOk: missingHashtags.length === 0,
     keywordsOk: missingKeywords.length === 0,
+    captionOk,
+    captionTemplate,
     missingHashtags,
     missingKeywords,
     notes,
@@ -396,6 +425,67 @@ function applyCampaignRules(clip, rules) {
   return clip;
 }
 
+/* --------------------- Hazır yayın metni / platform paketleri --------------------- */
+
+const PLATFORM_LIMITS = {
+  genel: { label: "Genel / Hazır metin", title: 90, description: 620, hashtags: 12 },
+  tiktok: { label: "TikTok", title: 150, description: 2200, hashtags: 12 },
+  reels: { label: "Instagram Reels", title: 125, description: 2200, hashtags: 12 },
+  shorts: { label: "YouTube Shorts", title: 100, description: 5000, hashtags: 15 },
+  x: { label: "X / Twitter", title: 100, description: 280, hashtags: 6 },
+};
+
+function fitText(text, max) {
+  const s = clean(text);
+  if (s.length <= max) return s;
+  const cut = s.slice(0, Math.max(1, max - 1)).replace(/\s+\S*$/, "").trim();
+  return (cut || s.slice(0, max)).replace(/[,;:\s]+$/, "");
+}
+
+/* Tek klip için yapıştırılabilir başlık + açıklama + hashtag + etiket paketi.
+   Zorunlu hashtag'ler ve brief'teki caption kalıbı her platformda korunur. */
+function buildCaptionPackage(clip, rules, platform = "genel") {
+  const limit = PLATFORM_LIMITS[platform] || PLATFORM_LIMITS.genel;
+  const template = clean(rules?.captionTemplate || "");
+  const required = normalizeTags(rules?.hashtags || [], limit.hashtags);
+  const hashtags = normalizeTags([...required, ...(clip?.hashtags || [])], limit.hashtags);
+  let description = clean(clip?.description || "");
+  if (template && !description.toLocaleLowerCase("tr-TR").includes(template.toLocaleLowerCase("tr-TR"))) {
+    description = `${template} — ${description}`.trim();
+  }
+  if (platform === "x" && description.length > limit.description) {
+    const must = clean([template, ...(rules?.keywords || []).slice(0, 3), rules?.url || ""].filter(Boolean).join(" "));
+    if (must.length <= limit.description) {
+      const rest = fitText(description, Math.max(0, limit.description - must.length - 2));
+      description = fitText(rest ? `${must} · ${rest}` : must, limit.description);
+    } else {
+      description = fitText(must, limit.description);
+    }
+  }
+  description = fitText(description, limit.description);
+  const title = fitText(clean(clip?.title || ""), limit.title);
+  const tags = Array.isArray(clip?.tags) ? clip.tags.filter(Boolean) : [];
+  const text = [title, "", description, "", hashtags.join(" ")]
+    .join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return {
+    platform,
+    label: limit.label,
+    title,
+    description,
+    hashtags,
+    tags,
+    captionTemplate: template,
+    campaignUrl: clean(rules?.url || ""),
+    text,
+    limits: limit,
+    check: checkClipRules({ ...clip, title, description, hashtags }, rules),
+  };
+}
+
+function buildCaptionVariants(clip, rules, platforms = Object.keys(PLATFORM_LIMITS)) {
+  return platforms.map((p) => buildCaptionPackage(clip, rules, p));
+}
+
 module.exports = {
   clean,
   normalizeTags,
@@ -409,4 +499,8 @@ module.exports = {
   buildDescription,
   buildHashtags,
   buildTags,
+  PLATFORM_LIMITS,
+  buildCaptionPackage,
+  buildCaptionVariants,
+  fitText,
 };

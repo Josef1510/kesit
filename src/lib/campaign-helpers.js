@@ -128,6 +128,16 @@ export function campaignRulesFrom(campaign, detail) {
   const captionHint = captionLine
     ? captionLine.replace(/https?:\/\/\S+/gi, " ").replace(/[“”"']/g, "").replace(/\s{2,}/g, " ").slice(0, 180).trim()
     : "";
+  const captionMatch = brief.split(/[\n.!?]+/).map((s) => s.trim()).find((s) => /caption\s*:/i.test(s));
+  const captionTemplate = captionMatch
+    ? captionMatch.replace(/^.*?caption\s*:\s*/i, "")
+      .replace(/https?:\/\/\S+/gi, " ")
+      .replace(/\$\s*[\d.,\s]+/g, " ")
+      .replace(/\b\d{1,3}\s*[-–]\s*\d{1,3}\s*(?:sn|saniye|sec|second|seconds)?\b/gi, " ")
+      .replace(/\b\d+(?:[.,]\d+)?\s*(?:sn|saniye|sec|second|seconds|k|m|%)\b/gi, " ")
+      .replace(/\b(?:include|mention|must|required|caption)\b/gi, " ")
+      .replace(/[“”]/g, '"').replace(/\s{2,}/g, " ").slice(0, 140).trim()
+    : (hashtags.slice(0, 3).join(" ") || brand);
   return {
     brief,
     brand,
@@ -135,6 +145,7 @@ export function campaignRulesFrom(campaign, detail) {
     keywords: parseBriefKeywords(brief, brand),
     duration: parseDuration(brief) || campaign?.duration || null,
     captionHint,
+    captionTemplate,
   };
 }
 
@@ -152,9 +163,12 @@ export function checkClipRules(clip, rules) {
   const dur = Number(clip?.duration ?? ((Number(clip?.end) || 0) - (Number(clip?.start) || 0)));
   let durationOk = null;
   if (rules.duration) durationOk = dur >= Math.max(5, rules.duration.min - 2) && dur <= rules.duration.max + 2;
+  const captionTemplate = String(rules.captionTemplate || "").replace(/\s+/g, " ").trim();
+  const captionOk = !captionTemplate || text.includes(captionTemplate.toLocaleLowerCase("tr-TR"));
   const notes = [];
   if (missingHashtags.length) notes.push(`Eksik hashtag: ${missingHashtags.join(" ")}`);
   if (missingKeywords.length) notes.push(`Eksik kelime: ${missingKeywords.slice(0, 4).join(", ")}`);
+  if (!captionOk) notes.push(`Eksik caption kalıbı: ${captionTemplate}`);
   if (durationOk === false) notes.push(`Süre ${Math.round(dur)} sn; kural ${rules.duration.min}-${rules.duration.max} sn`);
   if (!clip?.title || !clip?.description) notes.push("Başlık/açıklama eksik");
   return {
@@ -163,9 +177,87 @@ export function checkClipRules(clip, rules) {
     durationOk,
     hashtagsOk: missingHashtags.length === 0,
     keywordsOk: missingKeywords.length === 0,
+    captionOk,
+    captionTemplate,
     missingHashtags,
     missingKeywords,
     notes,
+  };
+}
+
+/* Hazır kopya paketi: platform sınırına göre başlık/açıklama/hashtag/etiket.
+   electron/lib/campaign-rules.js buildCaptionPackage ile aynı mantık. */
+export const PLATFORM_LIMITS = {
+  genel: { label: "Genel / Hazır metin", title: 90, description: 620, hashtags: 12 },
+  tiktok: { label: "TikTok", title: 150, description: 2200, hashtags: 12 },
+  reels: { label: "Instagram Reels", title: 125, description: 2200, hashtags: 12 },
+  shorts: { label: "YouTube Shorts", title: 100, description: 5000, hashtags: 15 },
+  x: { label: "X / Twitter", title: 100, description: 280, hashtags: 6 },
+};
+
+function cleanText(text) {
+  return String(text || "").replace(/\s+/g, " ").trim();
+}
+
+function normTags(list, limit) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of (Array.isArray(list) ? list : String(list || "").split(/[\s,;]+/))) {
+    let tag = cleanText(raw);
+    if (!tag) continue;
+    if (!tag.startsWith("#")) tag = `#${tag}`;
+    tag = "#" + tag.slice(1).replace(/[^\p{L}\p{N}_]/gu, "");
+    const key = tag.toLocaleLowerCase("tr-TR");
+    if (key.length < 2 || seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function fitText(text, max) {
+  const s = cleanText(text);
+  if (s.length <= max) return s;
+  const cut = s.slice(0, Math.max(1, max - 1)).replace(/\s+\S*$/, "").trim();
+  return (cut || s.slice(0, max)).replace(/[,;:\s]+$/, "");
+}
+
+export function buildCaptionPackage(clip, rules, platform = "genel") {
+  const limit = PLATFORM_LIMITS[platform] || PLATFORM_LIMITS.genel;
+  const template = cleanText(rules?.captionTemplate || "");
+  const required = normTags(rules?.hashtags || [], limit.hashtags);
+  const hashtags = normTags([...required, ...(clip?.hashtags || [])], limit.hashtags);
+  let description = cleanText(clip?.description || "");
+  if (template && !description.toLocaleLowerCase("tr-TR").includes(template.toLocaleLowerCase("tr-TR"))) {
+    description = `${template} — ${description}`.trim();
+  }
+  if (platform === "x" && description.length > limit.description) {
+    const must = cleanText([template, ...(rules?.keywords || []).slice(0, 3), rules?.url || ""].filter(Boolean).join(" "));
+    if (must.length <= limit.description) {
+      const rest = fitText(description, Math.max(0, limit.description - must.length - 2));
+      description = fitText(rest ? `${must} · ${rest}` : must, limit.description);
+    } else {
+      description = fitText(must, limit.description);
+    }
+  }
+  description = fitText(description, limit.description);
+  const title = fitText(cleanText(clip?.title || ""), limit.title);
+  const tags = Array.isArray(clip?.tags) ? clip.tags.filter(Boolean) : [];
+  const text = [title, "", description, "", hashtags.join(" ")]
+    .join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return {
+    platform,
+    label: limit.label,
+    title,
+    description,
+    hashtags,
+    tags,
+    captionTemplate: template,
+    campaignUrl: cleanText(rules?.url || ""),
+    text,
+    limits: limit,
+    check: checkClipRules({ ...clip, title, description, hashtags }, rules),
   };
 }
 

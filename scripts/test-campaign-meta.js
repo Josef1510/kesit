@@ -8,6 +8,9 @@ const {
   rulesFromSettings,
   applyCampaignRules,
   campaignTopics,
+  checkClipRules,
+  buildCaptionPackage,
+  buildCaptionVariants,
 } = require("../electron/lib/campaign-rules");
 const { generateEmbeddedMeta } = require("../electron/lib/embedded-agent");
 
@@ -60,6 +63,10 @@ const GENERIC = /en iyi bölüm|bölüm\s*\d+|konuşma algılanamadığı|uygun 
     assert.ok((c.tags || []).length >= 4, "etiket listesi dolu olmalı");
     assert.equal(c.campaignRuleCheck.ok, true, `kural kontrolü: ${c.campaignRuleCheck.notes.join("; ")}`);
     assert.ok(c.description.includes("https://contentrewards.com/c/campaigns/97fc912b"), "hedef bağlantı");
+  }
+  assert.equal(eclipseRules.captionTemplate, '#CloudGirl "Eclipse" clip', "brief caption kalıbı birebir çıkarılmalı");
+  for (const c of eclipseOut) {
+    assert.ok(c.description.includes(eclipseRules.captionTemplate), "caption kalıbı açıklamada birebir");
   }
   console.log("ECLIPSE KLIPLERİ");
   for (const c of eclipseOut) {
@@ -132,5 +139,32 @@ const GENERIC = /en iyi bölüm|bölüm\s*\d+|konuşma algılanamadığı|uygun 
   assert.ok((embedded.tags || []).length >= 3, "gömülü ajan etiket üretmeli");
   assert.ok(embedded.title.toLocaleLowerCase("tr-TR").includes("eclipse"));
   console.log("GÖMÜLÜ AJAN", embedded.title, "|", embedded.hashtags.join(" "));
+
+  /* Hazır kopya paketi ve platform varyantları: zorunlu kalıp/hashtag korunur,
+     karakter sınırlarına uyulur, kural kontrolü geçer. */
+  const variants = buildCaptionVariants(eclipseOut[0], eclipseRules);
+  assert.equal(variants.length, 5, "5 platform varyantı üretilmeli");
+  for (const v of variants) {
+    assert.ok(v.title.length <= v.limits.title, `${v.platform} başlık sınırı`);
+    assert.ok(v.description.length <= v.limits.description, `${v.platform} açıklama sınırı`);
+    assert.ok(v.hashtags.length <= v.limits.hashtags, `${v.platform} hashtag sınırı`);
+    assert.ok(v.hashtags.includes("#CloudGirl"), `${v.platform} zorunlu hashtag`);
+    assert.ok(v.description.includes(eclipseRules.captionTemplate), `${v.platform} caption kalıbı`);
+    assert.ok(v.text.includes(v.title) && v.text.includes(v.hashtags.join(" ")), `${v.platform} yapıştırılabilir paket`);
+    assert.equal(v.check.ok, true, `${v.platform} kural kontrolü: ${v.check.notes.join("; ")}`);
+  }
+  const pkg = buildCaptionPackage(eclipseOut[0], eclipseRules, "x");
+  assert.ok(pkg.description.length <= 280, "X açıklama 280 karakteri aşmamalı");
+  const longX = buildCaptionPackage({
+    ...eclipseOut[0],
+    description: `${eclipseRules.captionTemplate} ${"uzun sahne anlatımı ".repeat(30)}`,
+  }, eclipseRules, "x");
+  assert.ok(longX.description.length <= 280, "uzun açıklama X sınırında kalmalı");
+  assert.ok(longX.description.includes(eclipseRules.captionTemplate), "X varyantında caption kalıbı korunmalı");
+  const broken = checkClipRules({ ...eclipseOut[0], description: "sadece kısa metin" }, eclipseRules);
+  assert.equal(broken.ok, false, "caption kalıbı eksikse kural ihlali");
+  assert.equal(broken.captionOk, false);
+  console.log("HAZIR KOPYA PAKETİ", variants.map((v) => `${v.platform}:${v.description.length}`).join(" · "));
+
   console.log("✓ kampanya bazlı klip metadata testleri geçti");
 })().catch((error) => { console.error(error); process.exit(1); });

@@ -13,7 +13,7 @@ const campaigns = require("./lib/campaigns");
 const adLinks = require("./lib/ad-link");
 const submissions = require("./lib/submissions");
 const dataStore = require("./lib/data");
-const { rulesFromSettings, applyCampaignRules, checkClipRules } = require("./lib/campaign-rules");
+const { rulesFromSettings, applyCampaignRules, checkClipRules, buildCaptionPackage, buildCaptionVariants } = require("./lib/campaign-rules");
 
 const isDev = !!process.env.KESIT_DEV;
 let win = null;
@@ -449,6 +449,18 @@ function platformCopy(kind, clip, sourceUrl, account) {
     .join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+/* Projenin kampanya bağlamı + uygulamanın güncel ayarlarıyla kuralları üretir.
+   Kullanıcı kampanya brief'ini / zorunlu kelimeleri değiştirdiğinde mevcut proje de
+   güncel kuralları kullanır; kampanya dışı eski projelere kural zorlamaz. */
+function liveRulesFor(summary, settings = readSettings()) {
+  const hasCampaign = Boolean(summary?.campaign?.enabled || summary?.settings?.campaignEnabled);
+  return rulesFromSettings({
+    ...(summary?.settings || {}),
+    ...(hasCampaign ? settings : {}),
+    campaignEnabled: hasCampaign && Boolean(settings?.campaignEnabled || summary?.campaign?.enabled),
+  }, { ...(summary?.campaignInfo || {}), ...(summary?.campaign || {}) });
+}
+
 ipcMain.handle("project:kit", async (_e, dir) => {
   try {
     if (!dir || !fs.existsSync(path.join(dir, "proje.json"))) {
@@ -478,6 +490,9 @@ ipcMain.handle("project:kit", async (_e, dir) => {
       "Klipler:",
     ];
 
+    const camp = summary.campaign;
+    const kitRules = liveRulesFor(summary);
+
     for (const clip of clips) {
       const base = `klip-${String(clip.index).padStart(2, "0")}`;
       for (const kind of ["tiktok", "shorts", "reels", "genel"]) {
@@ -490,6 +505,33 @@ ipcMain.handle("project:kit", async (_e, dir) => {
         [`${clip.title || ""}`, ...altTitles].join("\n") + "\n",
         "utf8"
       );
+      if (kitRules?.enabled) {
+        const pkg = buildCaptionPackage(clip, kitRules, "genel");
+        const platforms = ["genel", "tiktok", "reels", "shorts", "x"].map((p) => buildCaptionPackage(clip, kitRules, p));
+        fs.writeFileSync(path.join(folder, `${base}-yayin-metni.txt`), [
+          "KESİT — NE YAZMALIYIM? (HAZIR KOPYA PAKETİ)",
+          `Klip: ${base}.mp4 · ${Math.round(Number(clip.duration) || 0)} sn`,
+          `Kampanya: ${kitRules.title || kitRules.brand || "—"}`,
+          `Zorunlu caption kalıbı: ${kitRules.captionTemplate || "—"}`,
+          `Zorunlu hashtag'ler: ${kitRules.hashtags.join(" ") || "—"}`,
+          `Anahtar kelimeler: ${kitRules.keywords.join(", ") || "—"}`,
+          kitRules.duration ? `Süre kuralı: ${kitRules.duration.min}-${kitRules.duration.max} sn` : "",
+          `Hedef bağlantı: ${kitRules.url || "—"}`,
+          `Kural kontrolü: ${pkg.check.ok ? "UYGUN" : pkg.check.notes.join(" | ")}`,
+          "",
+          "GENEL / HAZIR METİN (yapıştırılabilir)",
+          pkg.text,
+          "",
+          `Etiketler: ${(pkg.tags || []).join(", ") || "—"}`,
+          "",
+          "PLATFORMA GÖRE VARYANTLAR",
+          ...platforms.flatMap((v) => [
+            `--- ${v.label} (başlık ${v.title.length}/${v.limits.title}, açıklama ${v.description.length}/${v.limits.description}, hashtag ${v.hashtags.length}/${v.limits.hashtags}) ---`,
+            v.text,
+            "",
+          ]),
+        ].filter((line) => line !== undefined).join("\n") + "\n", "utf8");
+      }
       lines.push(
         `${String(clip.index).padStart(2, "0")}. ${base}.mp4 · ${Math.round(Number(clip.duration) || 0)} sn · ${clip.title || ""}`
       );
@@ -497,11 +539,59 @@ ipcMain.handle("project:kit", async (_e, dir) => {
     lines.push(
       "",
       "Her klip için platforma hazır metinler: klip-XX-tiktok.txt, -shorts.txt, -reels.txt, -genel.txt",
+      "Her klip için 'Ne yazmalıyım?' paketi: klip-XX-yayin-metni.txt",
       "Alternatif başlıklar: klip-XX-basliklar.txt",
       "Hesaplar: hesaplar.txt",
       "Altyazılar: klipler/klip-XX.srt"
     );
-    const camp = summary.campaign;
+    if (kitRules?.enabled) {
+      const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const csvRows = [
+        ["Klip", "Süre_sn", "Durum", "Eksikler", "Başlık", "Açıklama", "Hashtag", "Etiket", "Caption_kalıbı", "Hedef_bağlantı"],
+        ...clips.map((clip) => {
+          const pkg = buildCaptionPackage(clip, kitRules, "genel");
+          return [
+            `klip-${String(clip.index).padStart(2, "0")}.mp4`,
+            Math.round(Number(clip.duration) || 0),
+            pkg.check.ok ? "UYGUN" : "KONTROL",
+            (pkg.check.notes || []).join(" | "),
+            pkg.title,
+            pkg.description,
+            pkg.hashtags.join(" "),
+            (pkg.tags || []).join(", "),
+            kitRules.captionTemplate || "",
+            kitRules.url || "",
+          ];
+        }),
+      ];
+      fs.writeFileSync(path.join(folder, "KAMPANYA-UYGUNLUK.csv"),
+        "\ufeff" + csvRows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n", "utf8");
+      const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+      const htmlRows = clips.map((clip) => {
+        const pkg = buildCaptionPackage(clip, kitRules, "genel");
+        return `<tr class="${pkg.check.ok ? "ok" : "warn"}">
+          <td><b>klip-${String(clip.index).padStart(2, "0")}.mp4</b><br><small>${Math.round(Number(clip.duration) || 0)} sn</small></td>
+          <td>${pkg.check.ok ? "✅ Uygun" : "⚠ " + esc((pkg.check.notes || []).join(" | "))}</td>
+          <td><b>${esc(pkg.title)}</b><br><small>${esc(pkg.description)}</small></td>
+          <td>${esc(pkg.hashtags.join(" "))}<br><small>Etiket: ${esc((pkg.tags || []).join(", "))}</small></td>
+          <td><button type="button" onclick="copy(${JSON.stringify(pkg.text).replace(/</g, "\\u003c")},this)">Metni kopyala</button></td>
+        </tr>`;
+      }).join("\n");
+      fs.writeFileSync(path.join(folder, "KAMPANYA-UYGUNLUK.html"), `<!doctype html><html lang="tr"><meta charset="utf-8">
+<title>Kesit — Kampanya Uygunluk Raporu</title>
+<style>body{font:14px/1.5 system-ui,sans-serif;background:#0f1117;color:#e8ebf2;margin:0;padding:28px}
+h1{font-size:22px;margin:0 0 6px}small{color:#98a2b3}table{width:100%;border-collapse:collapse;margin-top:18px}
+th,td{border:1px solid #2a3040;padding:12px;text-align:left;vertical-align:top}th{background:#191d28}
+tr.ok td:nth-child(2){color:#5bd6a0}tr.warn td:nth-child(2){color:#ffb86b}
+button{background:#5b7cfa;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}
+.meta{color:#98a2b3;margin-top:10px}</style>
+<h1>Kesit — Kampanya Uygunluk Raporu</h1>
+<div class="meta">${esc(kitRules.title || kitRules.brand || "Kampanya")} · ${esc(new Date().toLocaleString("tr-TR"))} · ${clips.length} klip</div>
+<div class="meta">Zorunlu caption kalıbı: <b>${esc(kitRules.captionTemplate || "—")}</b> · Hashtag: ${esc(kitRules.hashtags.join(" ") || "—")}</div>
+<table><thead><tr><th>Klip</th><th>Durum</th><th>Başlık / Açıklama</th><th>Hashtag / Etiket</th><th>Yayın</th></tr></thead><tbody>${htmlRows}</tbody></table>
+<script>function copy(t,b){navigator.clipboard.writeText(t).then(()=>{b.textContent="Kopyalandı";setTimeout(()=>b.textContent="Metni kopyala",1500)})}</script></html>`, "utf8");
+      lines.push("", "Kampanya uygunluk raporu: KAMPANYA-UYGUNLUK.csv, KAMPANYA-UYGUNLUK.html");
+    }
     if (camp?.enabled) {
       const check = (clip) => {
         const c = clip.campaignRuleCheck || {};
@@ -520,9 +610,10 @@ ipcMain.handle("project:kit", async (_e, dir) => {
         `Marka / yayıncı: ${camp.publisherName || camp.brand || "—"}${camp.publisherUrl ? ` (${camp.publisherUrl})` : ""}`,
         `Kampanya sayfası (katılım / gönderim): ${camp.url || "—"}`,
         `Oran: ${camp.rateLabel || "—"} · Platformlar: ${(camp.platforms || []).join(", ") || "—"}`,
-        camp.duration ? `Süre kuralı: ${camp.duration.min}-${camp.duration.max} sn` : "",
-        `Zorunlu hashtag'ler: ${(camp.hashtags || []).join(" ") || "—"}`,
-        `Anahtar kelimeler: ${(camp.keywords || []).join(", ") || "—"}`,
+        kitRules.duration ? `Süre kuralı: ${kitRules.duration.min}-${kitRules.duration.max} sn` : "",
+        `Zorunlu hashtag'ler: ${kitRules.hashtags.join(" ") || "—"}`,
+        `Anahtar kelimeler: ${kitRules.keywords.join(", ") || "—"}`,
+        kitRules.captionTemplate ? `Zorunlu caption kalıbı (birebir): ${kitRules.captionTemplate}` : "",
         "",
         "NE ZAMAN GÖNDERİLİR?",
         camp.sourceProvider && camp.sourceProvider !== "contentrewards"
@@ -902,6 +993,68 @@ ipcMain.handle("project:fixRules", async (_e, dir, index = null) => {
   }
 });
 
+/* Her klip için "Ne yazmalıyım?" hazır kopya paketi ve platform varyantları. */
+ipcMain.handle("project:captions", async (_e, dir) => {
+  try {
+    const summaryPath = path.join(dir || "", "proje.json");
+    if (!fs.existsSync(summaryPath)) return { ok: false, message: "Proje klasörü bulunamadı." };
+    const summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    const rules = liveRulesFor(summary);
+    const clips = Array.isArray(summary.clips) ? summary.clips : [];
+    return {
+      ok: true,
+      rules,
+      packages: clips.map((clip) => ({
+        index: Number(clip.index),
+        variants: buildCaptionVariants(clip, rules),
+      })),
+    };
+  } catch (error) {
+    return { ok: false, message: error.message || String(error) };
+  }
+});
+
+/* Toplu metin yenileme: videoları yeniden render etmeden kampanya kurallarına göre
+   tüm kliplerin başlık/açıklama/hashtag/etiketini güncel ayarlarla üretir. */
+ipcMain.handle("project:refreshMeta", async (_e, dir) => {
+  try {
+    const summaryPath = path.join(dir || "", "proje.json");
+    if (!fs.existsSync(summaryPath)) return { ok: false, message: "Proje klasörü bulunamadı." };
+    const summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    if (!Array.isArray(summary.clips) || !summary.clips.length) {
+      return { ok: false, message: "Bu projede klip yok." };
+    }
+    const settings = readSettings();
+    const rules = liveRulesFor(summary, settings);
+    if (!rules.enabled) return { ok: false, message: "Kampanya modu kapalı; önce Ayarlar'dan aç." };
+    for (const clip of summary.clips) applyCampaignRules(clip, rules);
+    summary.settings = { ...(summary.settings || {}), ...settings };
+    summary.updatedAt = new Date().toISOString();
+    fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+    const okCount = summary.clips.filter((c) => c.campaignRuleCheck?.ok).length;
+    return {
+      ok: true,
+      rules,
+      clips: summary.clips.map((clip) => {
+        const clipsDir = path.join(dir, "klipler");
+        const output = path.join(clipsDir, clip.file);
+        const thumb = path.join(clipsDir, clip.file.replace(/\.mp4$/i, ".jpg"));
+        return {
+          ...clip,
+          output,
+          thumb: fs.existsSync(thumb) ? thumb : null,
+          subtitle: clip.srt && fs.existsSync(path.join(clipsDir, clip.srt)) ? path.join(clipsDir, clip.srt) : null,
+          sizeBytes: fs.existsSync(output) ? fs.statSync(output).size : 0,
+        };
+      }),
+      okCount,
+      message: `${summary.clips.length} klip güncel kampanya kurallarıyla yenilendi (${okCount}/${summary.clips.length} uygun).`,
+    };
+  } catch (error) {
+    return { ok: false, message: error.message || String(error) };
+  }
+});
+
 ipcMain.handle("clip:rerender", async (_e, dir, index, edit) => {
   try {
     if (!dir || !fs.existsSync(path.join(dir, "proje.json"))) {
@@ -1062,6 +1215,7 @@ ipcMain.handle("project:bulkReplace", async (_e, dir, find, replace) => {
       if (Array.isArray(clip.altTitles)) clip.altTitles = clip.altTitles.map(fix);
       if (Array.isArray(clip.reasons)) clip.reasons = clip.reasons.map(fix);
       if (Array.isArray(clip.hashtags)) clip.hashtags = clip.hashtags.map(fix);
+      if (Array.isArray(clip.tags)) clip.tags = clip.tags.map(fix);
 
       if (clip.srt) {
         const srtPath = path.join(dir, "klipler", clip.srt);

@@ -846,6 +846,23 @@ export default function App() {
     }
   };
 
+  const refreshMeta = async () => {
+    if (!api || !result.projectDir) return;
+    try {
+      const response = await api.refreshMeta(result.projectDir);
+      if (!response?.ok) {
+        notify(response?.message || "Metinler yenilenemedi.", "bad");
+        return;
+      }
+      if (Array.isArray(response.clips) && response.clips.length) {
+        setResult((prev) => ({ ...prev, clips: response.clips }));
+      }
+      notify(response.message || "Klip metinleri güncellendi.");
+    } catch (error) {
+      notify(error?.message || "Metinler yenilenemedi.", "bad");
+    }
+  };
+
   const deliveryStatus = async (status) => {
     if (!api || !result.projectDir || !result.campaignInfo) return;
     try {
@@ -1274,6 +1291,7 @@ export default function App() {
               onScenes={openScenes}
               onBulkReplace={bulkReplace}
               onFixRules={fixRules}
+              onRefreshMeta={refreshMeta}
               onDeliveryStatus={deliveryStatus}
               onDeliveryNote={deliveryNote}
             />

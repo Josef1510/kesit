@@ -113,6 +113,7 @@ function normalizeEdit(clip, minBound, maxBound) {
     title: typeof clip?.title === "string" ? clip.title : "",
     description: typeof clip?.description === "string" ? clip.description : "",
     hashtagsText: (Array.isArray(clip?.hashtags) ? clip.hashtags : []).join(", "),
+    tagsText: (Array.isArray(clip?.tags) ? clip.tags : []).join(", "),
     coverTime: Number.isFinite(Number(clip?.coverTime)) ? Number(clip.coverTime) : null,
     speed: clamp(Number(clip?.speed) || 1, 0.5, 2),
     coverTitleText: typeof clip?.coverTitleText === "string" ? clip.coverTitleText : "",
@@ -201,7 +202,8 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
     const description = missingWords.length
       ? [String(edit.description || "").trim(), missingWords.join(" · ")].filter(Boolean).join(" ").slice(0, 620)
       : edit.description;
-    applyEdit({ hashtagsText: tags.join(", "), description });
+    const metaTags = [...new Set([...parseTags(edit.tagsText), ...missingWords])].slice(0, 12);
+    applyEdit({ hashtagsText: tags.join(", "), tagsText: metaTags.join(", "), description });
     setStatus({ kind: "ok", text: "Eksik hashtag ve anahtar kelimeler eklendi; kaydetmek için yeniden render et." });
   };
   const removedCount = edit.removedWords.length;
@@ -334,6 +336,7 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
       title: replaceIn(prev.title),
       description: replaceIn(prev.description),
       hashtagsText: replaceIn(prev.hashtagsText),
+      tagsText: replaceIn(prev.tagsText),
     }));
     setReplaceMsg(count > 0 ? `${count} yerde değiştirildi.` : "Eşleşme bulunamadı.");
   };
@@ -460,6 +463,7 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
         title: String(edit.title || "").trim(),
         description: String(edit.description || "").trim(),
         hashtags: parseTags(edit.hashtagsText),
+        tags: parseTags(edit.tagsText),
         coverTime: Number.isFinite(Number(edit.coverTime)) ? Number(edit.coverTime) : null,
         coverTitleText: String(edit.coverTitleText || "").trim(),
         speed: Number(edit.speed) || 1,
@@ -798,6 +802,10 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
             <div className="ed-field">
               <label>Hashtag'ler (virgülle ayır)</label>
               <input value={edit.hashtagsText} onChange={(event) => applyEdit((prev) => ({ ...prev, hashtagsText: event.target.value }))} />
+            </div>
+            <div className="ed-field">
+              <label>Etiketler / anahtar kelimeler (virgülle ayır)</label>
+              <input value={edit.tagsText} onChange={(event) => applyEdit((prev) => ({ ...prev, tagsText: event.target.value }))} placeholder="örn. eclipse, cloudgirl, sahne" />
             </div>
             <div className="ed-replace">
               <input placeholder="Bul…" value={replaceFrom} onChange={(event) => setReplaceFrom(event.target.value)} />
