@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const DISCOVER_URL = "https://contentrewards.com/c/discover/clipping";
+const DISCOVER_BASE = "https://contentrewards.com/c/discover";
 const CAMPAIGN_URL = "https://contentrewards.com/c/campaigns/";
 const PROFILE_URL = "https://contentrewards.com/c/";
 const CDN_BASE = "https://crusercontent.com/";
@@ -78,10 +79,74 @@ function readStore(userData) {
       updatedAt: raw.updatedAt || null,
       campaigns: Array.isArray(raw.campaigns) ? raw.campaigns : [],
       history: raw.history && typeof raw.history === "object" ? raw.history : {},
+      source: raw.source && typeof raw.source === "object" ? raw.source : {},
+      changeLog: Array.isArray(raw.changeLog) ? raw.changeLog : [],
     };
   } catch {
-    return { updatedAt: null, campaigns: [], history: {} };
+    return { updatedAt: null, campaigns: [], history: {}, source: {}, changeLog: [] };
   }
+}
+
+/* Kaynağın kendi arayüzündeki metinlerini bozmadan yönlendirme kontrol
+   karakterlerini (⁦⁩ vb.) ve kaynağın çift dolar kaçışını ($$2 → $2) çözer. */
+function cleanSourceLabel(value) {
+  return String(value || "")
+    .replace(/[\u2066\u2067\u2068\u2069\u200E\u200F]/g, "")
+    .replace(/^\$\$/, "$")
+    .trim();
+}
+
+/* Kaynak kartındaki ödeme rozeti "$1.35/1K" biçimindedir. */
+function rateChipLabel(raw) {
+  const label = cleanSourceLabel(raw?.ratePer1kLabel || raw?.rateLabel);
+  if (!label) return "";
+  return /\/1K/i.test(label) ? label : `${label}/1K`;
+}
+
+function shortFundedAgo(value) {
+  const head = String(value || "").split(":")[0].trim();
+  return /^\d+(?:\.\d+)?[smhdwmo]$/i.test(head) ? head : "";
+}
+
+function sourceSnapshot(raw) {
+  const keys = [
+    "ratePer1kLabel", "budgetSpentLabel", "budgetTotalLabel", "progressPercentage",
+    "fundedAgo", "coBrand", "group", "opensAt", "organizationProfileHandle",
+    "organizationExperienceId", "payoutSortRaw", "availableBudgetRaw",
+    "budgetSpentRaw", "budgetTotalRaw", "creatorCountRaw", "submissionCountRaw",
+    "launchedAtMs", "category", "platforms", "type", "requiresApplication",
+    "isVerified", "maxPayoutCents", "thumbnail", "avatar",
+  ];
+  const out = {};
+  for (const key of keys) {
+    if (raw && raw[key] !== undefined && raw[key] !== null) out[key] = raw[key];
+  }
+  return out;
+}
+
+/* Önceki kayıtla karşılaştırıp gerçek kural/fiyat değişimlerini çıkarır. */
+function compareRules(prev, next) {
+  if (!prev) return [];
+  const fields = [
+    ["description", "brief"],
+    ["hashtags", "hashtag"],
+    ["duration", "süre"],
+    ["ratePer1k", "oran"],
+    ["requiresApplication", "başvuru"],
+    ["status", "durum"],
+  ];
+  const changes = [];
+  for (const [key, label] of fields) {
+    const a = Array.isArray(prev[key]) ? prev[key].join(" ") : prev[key];
+    const b = Array.isArray(next[key]) ? next[key].join(" ") : next[key];
+    if (JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) changes.push(label);
+  }
+  const before = num(prev.budgetLeft, 0);
+  const after = num(next.budgetLeft, 0);
+  if (before > 0 && Math.abs(after - before) / before >= 0.1 && Math.abs(after - before) >= 100) {
+    changes.push("bütçe");
+  }
+  return changes;
 }
 
 function writeStore(userData, store) {
@@ -89,6 +154,57 @@ function writeStore(userData, store) {
   if (!file || file === "campaigns.json") return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(store, null, 2), "utf8");
+}
+
+/* Keşif sayfası her HTTP yanıtında initialResults içinde 2 sonuç sayfası
+   (2 × 50 kampanya), initialConfiguration içinde kaynağın kategori ağacı ve
+   Clipping/UGC sekmeleri, ayrıca nextPageHref ile sonraki sayfa bağlantısı verir. */
+function parseInitialResults(decoded) {
+  const marker = '"initialResults":';
+  const at = String(decoded || "").indexOf(marker);
+  if (at < 0) return [];
+  const start = decoded.indexOf("[", at + marker.length);
+  if (start < 0) return [];
+  const end = balancedEnd(decoded, start, "[", "]");
+  if (end < 0) return [];
+  try {
+    const parsed = JSON.parse(decoded.slice(start, end));
+    return Array.isArray(parsed) ? parsed.filter((page) => page && Array.isArray(page.campaigns)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseInitialConfig(decoded) {
+  const empty = { categories: [], modes: [] };
+  const marker = '"initialConfiguration":';
+  const at = String(decoded || "").indexOf(marker);
+  if (at < 0) return empty;
+  const start = decoded.indexOf("{", at + marker.length);
+  if (start < 0) return empty;
+  const end = balancedEnd(decoded, start, "{", "}");
+  if (end < 0) return empty;
+  try {
+    const cfg = JSON.parse(decoded.slice(start, end));
+    const categories = Array.isArray(cfg.categories)
+      ? cfg.categories.filter((c) => c && c.id && c.label).map((c) => ({
+        id: String(c.id), label: String(c.label), parent: c.parent ? String(c.parent) : null,
+      }))
+      : [];
+    const modeList = Object.values(cfg).find((v) => Array.isArray(v)
+      && v.some((x) => x && String(x.id) === "clipping" && x.label));
+    const modes = Array.isArray(modeList)
+      ? modeList.filter((x) => x && x.id && x.label).map((x) => ({ id: String(x.id), label: String(x.label) }))
+      : [];
+    return { categories, modes };
+  } catch {
+    return empty;
+  }
+}
+
+function parseNextPageHref(decoded) {
+  const m = /"nextPageHref":"([^"]+)"/.exec(String(decoded || ""));
+  return m ? m[1] : "";
 }
 
 /* Next.js RSC yükü `self.__next_f.push([1,"..."])` içinde kaçışlı metin olarak gelir.
@@ -312,7 +428,7 @@ function chartBurn(chartPoints, ratePer1k) {
   };
 }
 
-function normalizeCampaign(raw, previous, now = Date.now(), prevCampaign = null) {
+function normalizeCampaign(raw, previous, now = Date.now(), prevCampaign = null, context = {}) {
   const description = String(raw.description || "").slice(0, 6000);
   const title = String(raw.title || raw.name || "Kampanya").trim();
   const brand = String(raw.brand || raw.organizationName || "").trim();
@@ -361,7 +477,7 @@ function normalizeCampaign(raw, previous, now = Date.now(), prevCampaign = null)
     description,
     type: String(raw.type || "cpm"),
     ratePer1k,
-    rateLabel: ratePer1k > 0 ? `$${ratePer1k}/1K` : "—",
+    rateLabel: rateChipLabel(raw) || (ratePer1k > 0 ? `$${ratePer1k}/1K` : "—"),
     budgetTotal,
     budgetSpent,
     budgetLeft,
@@ -397,6 +513,24 @@ function normalizeCampaign(raw, previous, now = Date.now(), prevCampaign = null)
     favorite: Boolean(raw.favorite ?? prevCampaign?.favorite),
     sourceProvider: String(raw.sourceProvider || prevCampaign?.sourceProvider || "contentrewards"),
     sourceType: String(raw.sourceType || prevCampaign?.sourceType || "discover"),
+    /* Kaynağın kendi arayüzündeki orijinal alanlar ve canlı durum. */
+    sourceRateLabel: rateChipLabel(raw),
+    sourceSpentLabel: cleanSourceLabel(raw.budgetSpentLabel) || "",
+    sourceTotalLabel: cleanSourceLabel(raw.budgetTotalLabel) || "",
+    sourceFundedAgo: shortFundedAgo(raw.fundedAgo) || "",
+    sourceProgress: raw.progressPercentage !== undefined
+      ? clamp(num(raw.progressPercentage, 0), 0, 100) : null,
+    sourceMode: String(context.mode || raw.sourceMode || prevCampaign?.sourceMode || "clipping"),
+    sourcePageIndex: Number.isFinite(Number(context.pageIndex))
+      ? Number(context.pageIndex) : (prevCampaign?.sourcePageIndex ?? null),
+    sourceRank: Number.isFinite(Number(context.rank)) ? Number(context.rank) : (prevCampaign?.sourceRank ?? null),
+    sourceServingId: String(context.servingId || prevCampaign?.sourceServingId || ""),
+    sourceFetchedAt: new Date(now).toISOString(),
+    sourceRaw: sourceSnapshot(raw),
+    liveStatus: "live",
+    goneAt: null,
+    isNew: !prevCampaign,
+    changedKeys: [],
     historyCount: num(previous?.count, 0) + 1,
     firstSeenAt: prevCampaign?.firstSeenAt || new Date(now).toISOString(),
     updatedAt: new Date(now).toISOString(),
@@ -424,6 +558,11 @@ const DEFAULT_FILTERS = {
   verifiedOnly: false,
   category: "",
   platform: "",
+  mode: "",
+  freshness: "",
+  /* Kaldırılan kayıtlar IPC üzerinden renderer'a iletilir; "Canlı" görünümü
+     varsayılanı arayüzde uygulanır ki "Kapananlar" filtresi çalışsın. */
+  liveState: "",
 };
 
 function scoreCampaign(c) {
@@ -440,11 +579,32 @@ function scoreCampaign(c) {
   return Math.round(clamp(ratePart + viewsPart + burnPart + competitionPart + longevityPart + bonus, 0, 100));
 }
 
-function filterAndSort(campaigns, input = {}) {
+/* Kaynağın hiyerarşik kategori ağacında bir üst kategori seçildiğinde
+   alt kategorilerdeki kampanyaları da kapsar. */
+function categoryLabels(source, selected) {
+  const cfg = Array.isArray(source?.categories) ? source.categories : [];
+  const root = cfg.find((x) => x.label === selected || x.id === selected);
+  if (!root) return null;
+  const out = new Set([root.label]);
+  const children = new Map();
+  for (const node of cfg) {
+    if (node.parent) children.set(node.parent, [...(children.get(node.parent) || []), node]);
+  }
+  const walk = (id) => {
+    for (const child of children.get(id) || []) {
+      if (!out.has(child.label)) { out.add(child.label); walk(child.id); }
+    }
+  };
+  walk(root.id);
+  return out;
+}
+
+function filterAndSort(campaigns, input = {}, source = {}) {
   const f = { ...DEFAULT_FILTERS, ...input };
   const q = String(f.search || "").trim().toLocaleLowerCase("tr-TR");
   const country = normalizeCountry(f.country);
   const audienceMax = num(f.audienceMaxPct, 0);
+  const catLabels = f.category ? categoryLabels(source, f.category) : null;
 
   const list = (campaigns || []).filter((c) => {
     if (q && !`${c.title} ${c.brand} ${c.description} ${c.category}`.toLocaleLowerCase("tr-TR").includes(q)) return false;
@@ -460,8 +620,16 @@ function filterAndSort(campaigns, input = {}) {
     if (f.noApplication && c.requiresApplication) return false;
     if (f.activeOnly && !c.active) return false;
     if (f.verifiedOnly && !c.isVerified) return false;
-    if (f.category && c.category !== f.category) return false;
+    if (catLabels && !catLabels.has(c.category)) return false;
+    if (f.category && !catLabels && c.category !== f.category) return false;
     if (f.platform && !(c.platforms || []).includes(String(f.platform).toLowerCase())) return false;
+    if (f.mode && String(c.sourceMode || "clipping") !== f.mode) return false;
+    if (f.liveState === "live" && c.liveStatus === "gone") return false;
+    if (f.liveState === "gone" && c.liveStatus !== "gone") return false;
+    if (f.freshness) {
+      const hours = f.freshness === "24h" ? 24 : f.freshness === "7d" ? 168 : 0;
+      if (hours && Date.now() - Date.parse(c.firstSeenAt || 0) > hours * 3600000) return false;
+    }
     if (country && audienceMax > 0 && c.audience && c.audience.country === country && c.audience.percent > audienceMax) return false;
     return true;
   });
@@ -474,42 +642,79 @@ function filterAndSort(campaigns, input = {}) {
     burn: (a, b) => (b.burn24h ?? b.burnRate) - (a.burn24h ?? a.burnRate),
     views: (a, b) => (b.viewsLeft ?? 0) - (a.viewsLeft ?? 0),
     newest: (a, b) => b.launchedAtMs - a.launchedAtMs,
+    fresh: (a, b) => Date.parse(b.firstSeenAt || 0) - Date.parse(a.firstSeenAt || 0) || b.launchedAtMs - a.launchedAtMs,
+    source: (a, b) => (a.sourceRank ?? 1e9) - (b.sourceRank ?? 1e9),
   };
   return list.sort(sorters[f.sort] || sorters.score).map((c) => ({ ...c, score: score.get(c.id) }));
 }
 
 /* --------------------------------------------------------------- ağ işlemleri */
 
-async function fetchDiscoverPages(pages = 2) {
-  const count = clamp(Math.round(num(pages, 2)), 1, 8);
+/* Her istekte initialResults içindeki tüm sonuç bloklarını (2 × 50) okur ve
+   kaynağın nextPageHref zincirini izler; mod (clipping / ugc) ve sayfa sayısı
+   kaynağın kendi yapısına göre çalışır. */
+async function fetchDiscoverPages(options = {}) {
+  const opts = typeof options === "number" ? { pages: options } : (options || {});
+  const mode = /^[a-z0-9-]{1,30}$/i.test(String(opts.mode || "")) ? String(opts.mode).toLowerCase() : "clipping";
+  const wanted = clamp(Math.round(num(opts.pages, 4)), 1, 20); /* 50'şer sonuç sayfası */
   const all = [];
   const seen = new Set();
   let scanned = 0;
+  let requests = 0;
   let lastError = "";
+  let config = { categories: [], modes: [] };
+  let nextHref = "";
+  let servingId = "";
+  let url = mode === "clipping" ? DISCOVER_URL : `${DISCOVER_BASE}/${mode}`;
 
-  for (let page = 1; page <= count; page += 1) {
-    const url = page > 1 ? `${DISCOVER_URL}?page=${page}` : DISCOVER_URL;
+  while (scanned < wanted && requests < 12) {
     try {
       const decoded = decodeRsc(await fetchText(url));
-      const found = extractFirstArray(decoded, '"campaigns":[');
-      if (!found?.value?.length) break;
+      requests += 1;
+      const cfg = parseInitialConfig(decoded);
+      if (cfg.categories.length || cfg.modes.length) config = cfg;
+      const href = parseNextPageHref(decoded);
+      nextHref = href || nextHref;
       let added = 0;
-      for (const item of found.value) {
+      /* Önce kaynağın kendi sayfa blokları; eski işaretlemede ilk diziye düş. */
+      const blocks = parseInitialResults(decoded);
+      const items = blocks.length
+        ? blocks.flatMap((block) => (block.campaigns || []).map((item) => ({
+          item, pageIndex: block.pageIndex, servingId: block.servingId,
+        })))
+        : (extractFirstArray(decoded, '"campaigns":[')?.value || []).map((item) => ({ item, pageIndex: scanned }));
+      for (const { item, pageIndex, servingId: sid } of items) {
         if (item && item.id && !seen.has(String(item.id))) {
           seen.add(String(item.id));
-          all.push(item);
+          all.push({
+            ...item,
+            _pageIndex: Number.isFinite(Number(pageIndex)) ? Number(pageIndex) : scanned,
+            _servingId: String(sid || ""),
+          });
           added += 1;
         }
       }
-      scanned += 1;
+      scanned += Math.max(1, blocks.length);
       if (!added) break; /* Son sayfaya ulaşıldı. */
+      const allowed = new RegExp(`^/c/discover/${mode}(?:\\?page=\\d+)?$`);
+      if (scanned < wanted) {
+        url = href && allowed.test(href)
+          ? `https://contentrewards.com${href}`
+          : `${DISCOVER_BASE}/${mode}?page=${scanned}`;
+      }
     } catch (error) {
       lastError = error.message || String(error);
       break;
     }
   }
 
-  return { raw: all, pages: scanned, error: all.length ? "" : lastError };
+  for (const item of all) {
+    if (!servingId && item._servingId) servingId = item._servingId;
+  }
+  return {
+    raw: all, pages: scanned, requests, mode, config, nextHref, servingId,
+    error: all.length ? "" : lastError,
+  };
 }
 
 async function fetchCampaignDetail(id) {
@@ -590,42 +795,139 @@ function appendSnapshot(history, campaign, nowIso) {
 
 function refresh(userData, options = {}) {
   const store = readStore(userData);
-  return fetchDiscoverPages(options.pages).then((fetched) => {
+  return fetchDiscoverPages(options).then((fetched) => {
     if (fetched.error) {
-      return { ok: false, message: `Kampanyalar alınamadı: ${fetched.error}`, campaigns: store.campaigns };
+      return {
+        ok: false, message: `Kampanyalar alınamadı: ${fetched.error}`,
+        campaigns: store.campaigns, source: store.source,
+      };
     }
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
     const prevById = new Map(store.campaigns.map((c) => [c.id, c]));
+    const seenIds = new Set();
+    const newEntries = [];
+    const changedEntries = [];
 
-    for (const raw of fetched.raw) {
-      const prevCampaign = prevById.get(String(raw.id));
-      const prevSnap = Array.isArray(store.history[raw.id]) ? store.history[raw.id][store.history[raw.id].length - 1] : null;
-      const campaign = normalizeCampaign(raw, prevSnap, now, prevCampaign);
+    for (let rank = 0; rank < fetched.raw.length; rank += 1) {
+      const raw = fetched.raw[rank];
+      const id = String(raw.id);
+      seenIds.add(id);
+      const prevCampaign = prevById.get(id);
+      const prevSnap = Array.isArray(store.history[id]) ? store.history[id][store.history[id].length - 1] : null;
+      const campaign = normalizeCampaign(raw, prevSnap, now, prevCampaign, {
+        mode: fetched.mode,
+        pageIndex: raw._pageIndex,
+        servingId: raw._servingId || fetched.servingId,
+        rank,
+      });
+      campaign.changedKeys = compareRules(prevCampaign, campaign);
       campaign.score = scoreCampaign(campaign);
       appendSnapshot(store.history, campaign, nowIso);
-      prevById.set(campaign.id, campaign);
-    }
-
-    /* Son 2 taramada görünmeyen kampanyaları listeden çıkar, geçmişi koru. */
-    const freshIds = new Set(fetched.raw.map((c) => String(c.id)));
-    const result = [];
-    for (const [id, campaign] of prevById) {
-      if (freshIds.has(id) || campaign.sourceType === "ad-link" || (Date.now() - Date.parse(campaign.updatedAt || 0)) < 2 * 86400000) {
-        result.push(campaign);
+      prevById.set(id, campaign);
+      if (!prevCampaign) {
+        newEntries.push({ at: nowIso, kind: "new", id, title: campaign.title, keys: [] });
+      } else if (campaign.changedKeys.length) {
+        changedEntries.push({ at: nowIso, kind: "changed", id, title: campaign.title, keys: campaign.changedKeys });
       }
     }
-    store.campaigns = result.slice(0, 400);
+
+    /* Aynı modda canlı listeden düşenler silinmez; "kaldırıldı" olarak işaretlenir
+       ve 14 gün sonra temizlenir. Diğer modlar ve içe aktarılan bağlantılar korunur. */
+    const goneEntries = [];
+    for (const [id, campaign] of [...prevById.entries()]) {
+      if (seenIds.has(id) || campaign.sourceType === "ad-link") continue;
+      if (String(campaign.sourceMode || "clipping") !== fetched.mode) continue;
+      if (campaign.liveStatus === "gone") {
+        if (now - Date.parse(campaign.goneAt || campaign.updatedAt || 0) > 14 * 86400000) {
+          prevById.delete(id);
+        }
+        continue;
+      }
+      campaign.liveStatus = "gone";
+      campaign.goneAt = nowIso;
+      campaign.isNew = false;
+      campaign.changedKeys = [];
+      goneEntries.push({ at: nowIso, kind: "gone", id, title: campaign.title, keys: [] });
+    }
+
+    store.campaigns = [...prevById.values()].slice(0, 800);
     store.updatedAt = nowIso;
+    store.source = {
+      ...(store.source || {}),
+      modes: fetched.config.modes.length ? fetched.config.modes : (store.source?.modes || []),
+      categories: fetched.config.categories.length ? fetched.config.categories : (store.source?.categories || []),
+      configUpdatedAt: fetched.config.categories.length ? nowIso : (store.source?.configUpdatedAt || null),
+      lastScan: {
+        at: nowIso,
+        mode: fetched.mode,
+        requests: fetched.requests,
+        pages: fetched.pages,
+        fetched: fetched.raw.length,
+        added: newEntries.length,
+        changed: changedEntries.length,
+        removed: goneEntries.length,
+        nextHref: fetched.nextHref,
+        servingId: fetched.servingId,
+      },
+    };
+    store.changeLog = [
+      ...newEntries.slice(-200), ...changedEntries.slice(-200), ...goneEntries.slice(-200),
+      ...(store.changeLog || []),
+    ].slice(0, 600);
     writeStore(userData, store);
     return {
       ok: true,
       count: store.campaigns.length,
       scannedPages: fetched.pages,
+      requests: fetched.requests,
+      mode: fetched.mode,
       updatedAt: nowIso,
-      campaigns: filterAndSort(store.campaigns, options.filters),
+      added: newEntries.length,
+      changed: changedEntries.length,
+      removed: goneEntries.length,
+      newIds: newEntries.map((e) => e.id),
+      changedIds: changedEntries.map((e) => e.id),
+      removedIds: goneEntries.map((e) => e.id),
+      source: store.source,
+      changeLog: store.changeLog.slice(0, 200),
+      campaigns: filterAndSort(store.campaigns, options.filters, store.source),
     };
   });
+}
+
+function addChangeLogEntries(userData, entries = []) {
+  if (!entries.length) return [];
+  const store = readStore(userData);
+  store.changeLog = [...entries, ...(store.changeLog || [])].slice(0, 600);
+  writeStore(userData, store);
+  return store.changeLog;
+}
+
+/* Değişim takibi ve "yeni / kapanan kampanya akışı" için yerel özet. */
+function changeFeed(userData) {
+  const store = readStore(userData);
+  const now = Date.now();
+  const items = Array.isArray(store.changeLog) ? store.changeLog : [];
+  const within = (ts, hours) => {
+    const t = Date.parse(ts || 0);
+    return Number.isFinite(t) && now - t <= hours * 3600000;
+  };
+  const count = (kind, hours) => items.filter((x) => x.kind === kind && within(x.at, hours)).length;
+  return {
+    ok: true,
+    updatedAt: store.updatedAt,
+    source: store.source,
+    items: items.slice(0, 200),
+    stats: {
+      new24h: count("new", 24),
+      new7d: count("new", 168),
+      changed7d: count("changed", 168),
+      gone7d: count("gone", 168),
+      live: store.campaigns.filter((c) => c.liveStatus !== "gone").length,
+      gone: store.campaigns.filter((c) => c.liveStatus === "gone").length,
+    },
+  };
 }
 
 async function importInput(userData, text) {
@@ -693,7 +995,7 @@ async function importInput(userData, text) {
   store.campaigns = [...prevById.values()].slice(0, 400);
   store.updatedAt = nowIso;
   writeStore(userData, store);
-  return { ok: true, count: raws.length, total: store.campaigns.length, campaigns: filterAndSort(store.campaigns) };
+  return { ok: true, count: raws.length, total: store.campaigns.length, campaigns: filterAndSort(store.campaigns, {}, store.source) };
 }
 
 /* Detay sayfasından gelen ödeme/kaynak bilgisini yerel kayda işler. */
@@ -744,7 +1046,7 @@ function mergeDetail(userData, id, detail) {
 }
 
 function clear(userData) {
-  writeStore(userData, { updatedAt: null, campaigns: [], history: {} });
+  writeStore(userData, { updatedAt: null, campaigns: [], history: {}, source: {}, changeLog: [] });
   return { ok: true };
 }
 
@@ -791,6 +1093,14 @@ module.exports = {
   readStore,
   writeStore,
   refresh,
+  changeFeed,
+  addChangeLogEntries,
+  compareRules,
+  categoryLabels,
+  decodeRsc,
+  parseInitialResults,
+  parseInitialConfig,
+  parseNextPageHref,
   fetchCampaignDetail,
   importInput,
   filterAndSort,

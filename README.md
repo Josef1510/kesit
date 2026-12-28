@@ -49,6 +49,15 @@ benzerdir, görsel tasarım tamamen özgündür.
 > diğer adlar ilgili sahiplerinin ticari markalarıdır. Kesit bu platformlarla
 > bağlı değildir; logolar tanımlama amaçlı özgün geometrik temsillerdir.
 
+## Yeni (v0.9.7) — kaynağın kendi sistemini yansıtan canlı senkron, kategori ağacı ve değişim takibi
+
+- **Gerçek canlı kaynak senkronu:** Kaynağın her HTTP yanıtındaki `initialResults` bloklarının tamamı (2 × 50 = 100 kampanya), `nextPageHref` zinciri ve `servingId` okunur; her taramada yüzlerce **benzersiz** kampanya kayda alınır. Aynı ilk 50 reklamın tekrar etmesi giderildi. “Güncel listeyi çek” ve 2/4/6/10/16 sayfa seçimiyle tıklayınca taranır; otomatik tarama yoktur.
+- **Kaynak sekmeleri + hiyerarşik kategori ağacı:** Kaynağın **Clipping / UGC** sekmeleri ve 300+ düğümlü üst-alt kategori ağacı (`initialConfiguration`) birebir yansıtılır. Ağaçta arama, açılıp kapanan dallar ve üst kategori seçildiğinde alt kategorileri de kapsayan filtreleme çalışır.
+- **Kaynağın orijinal alanları:** `$/1K` ödeme rozeti, harcanan / toplam bütçe etiketleri, bütçe doluluk çubuğu (`progressPercentage`), fonlanma yaşı (`fundedAgo`), kaynak sırası ve canlı/kaldırılmış durumu kart ve detayda görünür; kaynağın çift dolar kaçışı ve yönlendirme karakterleri temizlenir, ham değer `sourceRaw` içinde saklanır.
+- **Değişim takibi & uyarı merkezi:** Yerel önbellek 3 saatten eskiyse “Güncel listeyi çek” uyarısı gösterilir. Son taramada **yeni / değişen / kaldırılan** sayıları ve kart rozetleri, ayrıca “Değişimler” panelinde yeni açılan, kural/oranı değişen ve listeden düşen kampanyaların akışı tutulur. “Önce yeni eklenenler”, Son 24s / 7g ve “Kapananlar” filtreleri eklenmiştir. “Kuralları yeniden oku” değişimleri de akışa işler.
+- **Yeni / kapanan kampanya akışı:** Canlı listeden düşen kampanyalar silinmez, “Kaldırıldı” olarak işaretlenir (14 gün sonra temizlenir); favoriler, içe aktarılan bağlantılar ve yerel teslim geçmişi korunur. Tüm veriler yalnızca `%APPDATA%/Kesit/campaigns.json` içindedir.
+- **Doğrulama:** `npm run test:discovery` ile kaynak ayrıştırıcı, orijinal alanlar, kategori ağacı ve değişim takibi yerel olarak doğrulanır.
+
 ## Yeni (v0.9.6) — “Ne yazmalıyım?” hazır kopya paketi, caption kalıbı ve platform varyantları
 
 - **Klip başına hazır kopya paketi:** Sonuçlar sayfasında her klip için **“Ne yazmalıyım?”** paneli; başlık, açıklama, hashtag ve etiketler alan alan kopyalanabilir, **“Tümünü kopyala”** ile tek tıkda yapıştırılabilir. Zorunlu caption kalıbı, hashtag’ler, anahtar kelimeler, süre kuralı ve hedef bağlantı aynı panelde görünür.
@@ -254,7 +263,7 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```bat
    git init
    git add .
-   git commit -m "Kesit v0.9.6 - Hazir kopya paketi, caption kalibi ve platform varyantlari"
+   git commit -m "Kesit v0.9.7 - Canli kaynak senkronu, kategori agaci ve degisim takibi"
    ```
 2. GitHub’da yeni bir **public repository** oluştur, remote ekle ve push et:
    ```bat
@@ -264,10 +273,10 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```
 3. Sürüm etiketi oluştur:
    ```bat
-   git tag v0.9.6
-   git push origin v0.9.6
+   git tag v0.9.7
+   git push origin v0.9.7
    ```
-4. GitHub **Actions > Build Windows Portable** işi `v0.9.6` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.6.exe` **Releases** sayfasına yüklenir.
+4. GitHub **Actions > Build Windows Portable** işi `v0.9.7` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.7.exe` **Releases** sayfasına yüklenir.
    Workflow, `python-runtime/` ve `models/` klasörlerini CI sırasında oluşturur; bu büyük dosyalar repoya eklenmez (`.gitignore`).
    EXE; ffmpeg/ffprobe/yt-dlp, gömülü Python, Whisper modeli, demo videolar ve örnek projeyle birlikte paketlenir.
 5. Kullanıcılar **Releases** sayfasından EXE’yi indirip çift tıklar; kurulum/CMD/API anahtarı gerekmez.

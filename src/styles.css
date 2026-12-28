@@ -6551,3 +6551,86 @@ input[type="range"]::-moz-range-thumb {
   .copykit-two { grid-template-columns: 1fr; }
   .copykit-check { margin-left: 0; }
 }
+
+/* Canlı kaynak senkronu, kaynak sekmeleri ve değişim takibi */
+.camp-sync-strip {
+  display: flex; flex-direction: column; gap: 9px;
+  margin-bottom: 14px; padding: 10px 13px;
+  border: 1px solid var(--line); border-radius: 11px; background: rgba(255, 255, 255, 0.02);
+}
+.camp-mode-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.camp-mode-tab {
+  border: 1px solid var(--line); border-radius: 7px; padding: 6px 13px;
+  background: rgba(255, 255, 255, 0.02); color: var(--muted);
+  font-size: 11.5px; cursor: pointer;
+}
+.camp-mode-tab.on {
+  border-color: rgba(91, 124, 250, 0.55); background: rgba(91, 124, 250, 0.16);
+  color: var(--text); font-weight: 650;
+}
+.camp-sync-note { margin-left: auto; color: var(--dim); font-size: 10.5px; }
+.camp-stale-alert {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 7px 10px; border: 1px solid rgba(255, 190, 92, 0.32); border-radius: 8px;
+  background: rgba(255, 190, 92, 0.07); color: #ffcf8a; font-size: 11.5px;
+}
+.camp-stale-alert span { flex: 1; }
+.camp-scan-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.camp-badge.warn {
+  border-color: rgba(255, 190, 92, 0.35); background: rgba(255, 190, 92, 0.1); color: #ffcf8a;
+}
+.camp-progress {
+  position: relative; height: 16px; margin-top: 8px; border-radius: 6px; overflow: hidden;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03);
+}
+.camp-progress > span {
+  position: absolute; inset: 0 auto 0 0; background: rgba(88, 224, 165, 0.22);
+}
+.camp-progress small {
+  position: relative; z-index: 1; display: block; padding: 2px 7px;
+  color: var(--muted); font-size: 9.5px;
+}
+.camp-changes { margin-bottom: 14px; }
+.camp-change-list { display: flex; flex-direction: column; gap: 6px; max-height: 340px; overflow: auto; }
+.camp-change-row {
+  display: flex; align-items: center; gap: 10px; padding: 7px 9px;
+  border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.02);
+}
+.camp-change-kind {
+  flex: 0 0 auto; min-width: 92px; text-align: center; padding: 3px 7px;
+  border-radius: 999px; font-size: 10px; font-weight: 650; border: 1px solid var(--line); color: var(--muted);
+}
+.camp-change-kind.new { border-color: rgba(88, 224, 165, 0.3); color: #9be8c6; background: rgba(88, 224, 165, 0.08); }
+.camp-change-kind.changed { border-color: rgba(255, 190, 92, 0.35); color: #ffcf8a; background: rgba(255, 190, 92, 0.08); }
+.camp-change-kind.gone { border-color: rgba(255, 106, 61, 0.35); color: #ffb08f; background: rgba(255, 106, 61, 0.08); }
+.camp-change-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.camp-change-text b { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.camp-change-text small { color: var(--dim); font-size: 10px; }
+.camp-change-actions { display: flex; gap: 6px; }
+.camp-badge.funded { text-transform: none; }
+.camp-tree-field { grid-column: 1 / -1; }
+.camp-tree-field > input { max-width: 280px; margin-bottom: 6px; }
+.camp-tree {
+  max-height: 240px; overflow: auto; padding: 6px 4px;
+  border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.02);
+}
+.camp-tree-row {
+  display: flex; align-items: center; gap: 4px; padding: 3px 6px; border-radius: 6px;
+  font-size: 11.5px;
+}
+.camp-tree-row:hover { background: rgba(255, 255, 255, 0.05); }
+.camp-tree-row.on { background: rgba(91, 124, 250, 0.16); color: var(--text); }
+.camp-tree-caret {
+  flex: 0 0 16px; border: 0; background: none; color: var(--dim);
+  cursor: pointer; font-size: 11px; line-height: 1;
+}
+.camp-tree-caret.leaf { cursor: default; opacity: 0.45; }
+.camp-tree-label {
+  flex: 1; text-align: left; border: 0; background: none;
+  color: inherit; font: inherit; cursor: pointer; padding: 0;
+}
+.camp-tree-count { color: var(--dim); font-size: 10px; }
+@media (max-width: 900px) {
+  .camp-sync-note { margin-left: 0; }
+  .camp-change-row { flex-wrap: wrap; }
+}

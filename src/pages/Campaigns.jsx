@@ -24,15 +24,20 @@ const DEFAULT_FILTERS = {
   platform: "",
   category: "",
   source: "",
+  mode: "",
+  freshness: "",
+  liveState: "live",
 };
 
 const SORTS = [
   { value: "score", label: "Kesit skoru" },
+  { value: "source", label: "Kaynak sırası (canlı)" },
+  { value: "fresh", label: "Önce yeni eklenenler" },
+  { value: "newest", label: "En yeni açılanlar" },
   { value: "rate", label: "En yüksek $/1K" },
   { value: "budget", label: "En çok kalan bütçe" },
   { value: "burn", label: "En hızlı ödeme" },
   { value: "views", label: "En çok kalan görüntülenme" },
-  { value: "newest", label: "En yeni" },
 ];
 
 const COUNTRIES = ["", "US", "UK", "CA", "AU", "Tier 1", "DE", "FR", "TR"];
@@ -94,7 +99,7 @@ function sourceKindOf(c) {
   return "web";
 }
 
-function applyFilters(list, f) {
+function applyFilters(list, f, categorySet = null) {
   const q = String(f.search || "").trim().toLocaleLowerCase("tr-TR");
   const out = (list || []).filter((c) => {
     if (q && !`${c.title} ${c.brand} ${c.description} ${c.category}`.toLocaleLowerCase("tr-TR").includes(q)) return false;
@@ -110,8 +115,15 @@ function applyFilters(list, f) {
     if (f.activeOnly && !c.active) return false;
     if (f.verifiedOnly && !c.isVerified) return false;
     if (f.favoritesOnly && !c.favorite) return false;
-    if (f.category && c.category !== f.category) return false;
+    if (categorySet ? !(c.category && categorySet.has(c.category)) : (f.category && c.category !== f.category)) return false;
     if (f.platform && !(c.platforms || []).includes(f.platform)) return false;
+    if (f.mode && String(c.sourceMode || "clipping") !== f.mode) return false;
+    if (f.liveState === "live" && c.liveStatus === "gone") return false;
+    if (f.liveState === "gone" && c.liveStatus !== "gone") return false;
+    if (f.freshness) {
+      const hours = f.freshness === "24h" ? 24 : f.freshness === "7d" ? 168 : 0;
+      if (hours && Date.now() - Date.parse(c.firstSeenAt || 0) > hours * 3600000) return false;
+    }
     if (f.country && num(f.audienceMaxPct) > 0 && c.audience
       && c.audience.country.toUpperCase() === f.country.toUpperCase()
       && c.audience.percent > num(f.audienceMaxPct)) return false;
@@ -125,6 +137,8 @@ function applyFilters(list, f) {
     burn: (a, b) => (b.burn24h ?? b.burnRate) - (a.burn24h ?? a.burnRate),
     views: (a, b) => (b.viewsLeft || 0) - (a.viewsLeft || 0),
     newest: (a, b) => b.launchedAtMs - a.launchedAtMs,
+    fresh: (a, b) => Date.parse(b.firstSeenAt || 0) - Date.parse(a.firstSeenAt || 0) || b.launchedAtMs - a.launchedAtMs,
+    source: (a, b) => (a.sourceRank ?? 1e9) - (b.sourceRank ?? 1e9),
   };
   return out.sort(sorters[f.sort] || sorters.score);
 }
@@ -151,6 +165,45 @@ function SafeImg({ src, alt, className = "", fallback = "" }) {
 }
 
 const openLink = (url) => { if (url && /^https?:\/\//i.test(url)) window.open(url, "_blank"); };
+
+function CategoryTreeRows({ nodes, expanded, onToggle, selected, onSelect, query = "" }) {
+  const q = query.trim().toLocaleLowerCase("tr-TR");
+  const matches = (node) => !q
+    || node.label.toLocaleLowerCase("tr-TR").includes(q)
+    || (node.children || []).some(matches);
+  return nodes.filter(matches).map((node) => {
+    const hasKids = (node.children || []).length > 0;
+    const open = hasKids && (!!expanded[node.id] || !!q);
+    return (
+      <div key={node.id} className="camp-tree-branch">
+        <div className={`camp-tree-row ${selected === node.label ? "on" : ""}`} style={{ paddingLeft: `${node.depth * 13}px` }}>
+          <button
+            type="button"
+            className={`camp-tree-caret ${hasKids ? "" : "leaf"}`}
+            onClick={() => hasKids && onToggle(node.id)}
+            aria-label={open ? "Alt kategorileri gizle" : "Alt kategorileri aç"}
+          >
+            {hasKids ? (open ? "▾" : "▸") : "·"}
+          </button>
+          <button type="button" className="camp-tree-label" onClick={() => onSelect(selected === node.label ? "" : node.label)}>
+            {node.label}
+          </button>
+          <span className="camp-tree-count">{node.count}</span>
+        </div>
+        {open ? (
+          <CategoryTreeRows
+            nodes={node.children}
+            expanded={expanded}
+            onToggle={onToggle}
+            selected={selected}
+            onSelect={onSelect}
+            query={q}
+          />
+        ) : null}
+      </div>
+    );
+  });
+}
 
 function Stat({ label, value, hint }) {
   return (
@@ -215,11 +268,17 @@ function SubmissionRow({ item, onUpdate, onRemove, onReveal }) {
 export default function Campaigns({ onProduce, onApplySettings, onNotify, runBusy }) {
   const [items, setItems] = useState([]);
   const [updatedAt, setUpdatedAt] = useState(null);
+  const [source, setSource] = useState({});
+  const [changeLog, setChangeLog] = useState([]);
+  const [showChanges, setShowChanges] = useState(false);
+  const [activeMode, setActiveMode] = useState("clipping");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [pages, setPages] = useState(2);
+  const [pages, setPages] = useState(4);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [showFilters, setShowFilters] = useState(false);
+  const [expandedCats, setExpandedCats] = useState({});
+  const [catSearch, setCatSearch] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [detail, setDetail] = useState(null);
   const [detailBusy, setDetailBusy] = useState(false);
@@ -281,6 +340,9 @@ Kaynak: ${plan.sourceUrl || "-"}`;
       const res = await api.campaignsLoad();
       setItems(Array.isArray(res?.campaigns) ? res.campaigns : []);
       setUpdatedAt(res?.updatedAt || null);
+      setSource(res?.source || {});
+      setChangeLog(Array.isArray(res?.changeLog) ? res.changeLog : []);
+      if (res?.source?.lastScan?.mode) setActiveMode(res.source.lastScan.mode);
     } catch (err) {
       setError(err.message || String(err));
     } finally {
@@ -290,23 +352,96 @@ Kaynak: ${plan.sourceUrl || "-"}`;
 
   useEffect(() => { load(); }, [load]);
 
-  const visible = useMemo(() => applyFilters(items, filters), [items, filters]);
+  const categoryNodes = useMemo(() => {
+    const cfg = Array.isArray(source?.categories) ? source.categories : [];
+    if (!cfg.length) return [];
+    const byId = new Map(cfg.map((c) => [c.id, c]));
+    const children = new Map();
+    const counts = new Map();
+    for (const c of items) if (c.category) counts.set(c.category, (counts.get(c.category) || 0) + 1);
+    for (const c of cfg) {
+      const pid = c.parent && byId.has(c.parent) ? c.parent : "__root__";
+      children.set(pid, [...(children.get(pid) || []), c]);
+    }
+    const build = (pid, depth) => (children.get(pid) || []).map((c) => ({
+      ...c, depth, count: counts.get(c.label) || 0, children: build(c.id, depth + 1),
+    }));
+    return build("__root__", 0);
+  }, [source, items]);
+
+  const categoryMatchSet = useMemo(() => {
+    if (!filters.category) return null;
+    const cfg = Array.isArray(source?.categories) ? source.categories : [];
+    const root = cfg.find((c) => c.label === filters.category || c.id === filters.category);
+    if (!root) return null;
+    const out = new Set([root.label]);
+    const children = new Map();
+    for (const c of cfg) if (c.parent) children.set(c.parent, [...(children.get(c.parent) || []), c]);
+    const walk = (id) => {
+      for (const ch of children.get(id) || []) {
+        if (!out.has(ch.label)) { out.add(ch.label); walk(ch.id); }
+      }
+    };
+    walk(root.id);
+    return out;
+  }, [source, filters.category]);
+
+  const visible = useMemo(() => applyFilters(items, filters, categoryMatchSet), [items, filters, categoryMatchSet]);
   const selected = useMemo(() => items.find((c) => c.id === selectedId) || visible[0] || null, [items, visible, selectedId]);
+
+  /* Kaynağın kendi hiyerarşik kategori ağacından (initialConfiguration.categories)
+     girintili seçenekler üretir; ağaç yoksa yerel kayıttaki kategorileri kullanır. */
+  const categoryTree = useMemo(() => {
+    const cfg = Array.isArray(source?.categories) ? source.categories : [];
+    if (!cfg.length) {
+      return [...new Set(items.map((c) => c.category).filter(Boolean))].sort().map((label) => ({ label, depth: 0 }));
+    }
+    const byId = new Map(cfg.map((c) => [c.id, c]));
+    const roots = cfg.filter((c) => !c.parent || !byId.has(c.parent));
+    const out = [];
+    const walk = (node, depth) => {
+      out.push({ label: node.label, depth: Math.min(depth, 3) });
+      for (const child of cfg.filter((x) => x.parent === node.id)) walk(child, depth + 1);
+    };
+    for (const root of roots) walk(root, 0);
+    for (const item of cfg) {
+      if (!out.some((x) => x.label === item.label)) out.push({ label: item.label, depth: 0 });
+    }
+    return out;
+  }, [source, items]);
 
   const categories = useMemo(
     () => [...new Set(items.map((c) => c.category).filter(Boolean))].sort(),
     [items]
   );
 
-  const refresh = async () => {
+  const syncModes = useMemo(() => {
+    const cfg = Array.isArray(source?.modes) && source.modes.length
+      ? source.modes
+      : [{ id: "clipping", label: "Clipping" }, { id: "ugc", label: "UGC" }];
+    return cfg;
+  }, [source]);
+
+  const lastScan = source?.lastScan || null;
+  const staleHours = updatedAt ? Math.floor((Date.now() - Date.parse(updatedAt)) / 3600000) : null;
+
+  const refresh = async (modeOverride) => {
+    const mode = String(modeOverride || activeMode || "clipping");
     setBusy(true);
     setError("");
     try {
-      const res = await api.campaignsRefresh({ pages });
+      const res = await api.campaignsRefresh({ pages, mode });
       if (!res?.ok) throw new Error(res?.message || "Tarama başarısız.");
       setItems(Array.isArray(res.campaigns) ? res.campaigns : []);
       setUpdatedAt(res.updatedAt || new Date().toISOString());
-      onNotify?.(`${res.count} kampanya yerel kayda alındı.`);
+      setSource(res.source || {});
+      if (Array.isArray(res.changeLog)) setChangeLog(res.changeLog);
+      setActiveMode(res.mode || mode);
+      const diff = [`${res.count} kampanya kayda alındı`];
+      if (res.added) diff.push(`${res.added} yeni`);
+      if (res.changed) diff.push(`${res.changed} değişen`);
+      if (res.removed) diff.push(`${res.removed} kaldırılan`);
+      onNotify?.(diff.join(" · "));
     } catch (err) {
       setError(err.message || String(err));
     } finally {
@@ -437,6 +572,8 @@ Kaynak: ${plan.sourceUrl || "-"}`;
       const res = await api?.campaignsReread?.(campaign.id);
       if (!res?.ok) throw new Error(res?.message || "Kurallar yeniden okunamadı.");
       setItems((prev) => prev.map((c) => (c.id === res.campaign.id ? res.campaign : c)));
+      const feed = await api.campaignsChanges?.();
+      if (Array.isArray(feed?.items)) setChangeLog(feed.items);
       setRereadInfo(res);
       onNotify?.(res.message || "Kurallar yeniden okundu.");
     } catch (err) {
@@ -555,24 +692,120 @@ Kaynak: ${plan.sourceUrl || "-"}`;
           </p>
         </div>
         <div className="page-head-actions">
+          <button type="button" className="btn subtle" onClick={() => setShowChanges((v) => !v)}>
+            <Icon name="alert" size={15} /> Değişimler{changeLog.length ? ` (${changeLog.length})` : ""}
+          </button>
           <button type="button" className="btn subtle" onClick={() => { setShowSubmissions((v) => !v); if (!showSubmissions) loadSubmissions(); }}>
             <Icon name="clock" size={15} /> Teslim geçmişi{submissions.length ? ` (${submissions.length})` : ""}
           </button>
           <button type="button" className="btn subtle" onClick={() => setImportOpen((v) => !v)}>
             <Icon name="file" size={15} /> İçe aktar
           </button>
-          <select className="camp-pages" value={pages} onChange={(e) => setPages(Number(e.target.value))} title="Taranacak sayfa sayısı">
-            <option value={1}>1 sayfa</option>
-            <option value={2}>2 sayfa</option>
-            <option value={4}>4 sayfa</option>
-            <option value={6}>6 sayfa</option>
+          <select className="camp-pages" value={pages} onChange={(e) => setPages(Number(e.target.value))} title="Taranacak canlı sonuç sayfası (her biri 50 kampanya)">
+            <option value={2}>2 sayfa (100)</option>
+            <option value={4}>4 sayfa (200)</option>
+            <option value={6}>6 sayfa (300)</option>
+            <option value={10}>10 sayfa (500)</option>
+            <option value={16}>16 sayfa (800)</option>
           </select>
-          <button type="button" className="btn primary" onClick={refresh} disabled={busy || !api?.campaignsRefresh}>
+          <button type="button" className="btn primary" onClick={() => refresh()} disabled={busy || !api?.campaignsRefresh}>
             <Icon name="refresh" size={15} />
-            {busy ? "Taranıyor…" : items.length ? "Taramayı yenile" : "Kampanyaları tara"}
+            {busy ? "Taranıyor…" : items.length ? "Güncel listeyi çek" : "Kampanyaları tara"}
           </button>
         </div>
       </header>
+
+      <div className="camp-sync-strip">
+        <div className="camp-mode-tabs" role="tablist" aria-label="Kaynak sekmeleri">
+          {syncModes.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              role="tab"
+              aria-selected={activeMode === m.id}
+              className={`camp-mode-tab ${activeMode === m.id ? "on" : ""}`}
+              onClick={() => { if (activeMode !== m.id) refresh(m.id); }}
+              disabled={busy}
+              title={`Kaynağın ${m.label} sekmesini canlı olarak oku`}
+            >
+              {m.label}
+            </button>
+          ))}
+          <span className="camp-sync-note">
+            {lastScan
+              ? `Son canlı okuma: ${timeAgo(lastScan.at)} · ${lastScan.fetched} kampanya (${lastScan.requests} istek)`
+              : "Kaynak sekmeleri tıklayınca canlı okunur · otomatik tarama yok"}
+          </span>
+        </div>
+        {staleHours !== null && staleHours >= 3 ? (
+          <div className="camp-stale-alert">
+            <Icon name="alert" size={14} />
+            <span>Yerel kayıt <b>{timeAgo(updatedAt)}</b> güncellendi; sistemdeki güncel reklamlar için taramayı yenile.</span>
+            <button type="button" className="btn tiny primary" onClick={() => refresh()} disabled={busy}>Güncel listeyi çek</button>
+          </div>
+        ) : null}
+        {lastScan ? (
+          <div className="camp-scan-summary">
+            <span className="tiny-badge ok">{lastScan.added} yeni</span>
+            <span className="tiny-badge">{lastScan.changed} değişen</span>
+            <span className="tiny-badge">{lastScan.removed} kaldırılan</span>
+            <span className="camp-sync-note">Kaynak sayfasındaki sıra ve etiketler birebir saklanır.</span>
+          </div>
+        ) : null}
+      </div>
+
+      {showChanges ? (
+        <section className="card panel camp-changes">
+          <div className="panel-head">
+            <h3><Icon name="alert" size={16} /> Değişim takibi &amp; kampanya akışı</h3>
+            <div className="camp-filter-head-actions">
+              <button type="button" className="btn tiny primary" onClick={() => { setField("freshness", "24h"); setField("liveState", "live"); setField("sort", "fresh"); setShowChanges(false); }}>
+                Son 24 saatte yeni
+              </button>
+              <button type="button" className="btn tiny subtle" onClick={() => { setField("freshness", "7d"); setField("liveState", "live"); setField("sort", "fresh"); setShowChanges(false); }}>
+                Son 7 günde yeni
+              </button>
+              <button type="button" className="btn tiny ghost" onClick={() => { setField("liveState", "gone"); setShowChanges(false); }}>
+                Kapanan / kaldırılanlar
+              </button>
+              <button type="button" className="icon-btn" onClick={() => setShowChanges(false)} aria-label="Kapat"><Icon name="x" size={15} /></button>
+            </div>
+          </div>
+          <p className="panel-copy">
+            Yalnızca bu bilgisayardaki yerel kayıtlar karşılaştırılır: yeni açılan kampanyalar,
+            kural/oran değişimleri ve canlı listeden düşenler. Güncel şartlar için kampanya sayfası esastır.
+          </p>
+          {changeLog.length ? (
+            <div className="camp-change-list">
+              {changeLog.slice(0, 40).map((entry, idx) => {
+                const kindLabel = entry.kind === "new" ? "Yeni" : entry.kind === "gone" ? "Kaldırıldı" : "Kural değişti";
+                const found = items.find((c) => c.id === entry.id);
+                return (
+                  <div className={`camp-change-row ${entry.kind}`} key={`${entry.id}-${entry.at}-${idx}`}>
+                    <span className={`camp-change-kind ${entry.kind}`}>{kindLabel}</span>
+                    <div className="camp-change-text">
+                      <b>{entry.title || "Kampanya"}</b>
+                      <small>{timeAgo(entry.at)}{entry.keys?.length ? ` · ${entry.keys.join(", ")}` : ""}</small>
+                    </div>
+                    {found ? (
+                      <div className="camp-change-actions">
+                        <button type="button" className="btn tiny ghost" onClick={() => { openCampaign(found); setShowChanges(false); }}>İncele</button>
+                        {entry.kind === "changed" ? (
+                          <button type="button" className="btn tiny subtle" onClick={() => rereadRules(found)} disabled={rereadBusy}>
+                            <Icon name="refresh" size={11} /> Yeniden oku
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="field-note">Henüz değişim kaydı yok. “Güncel listeyi çek” ile yeni ve değişen kampanyalar burada listelenir.</p>
+          )}
+        </section>
+      ) : null}
 
       {importOpen ? (
         <section className="card panel camp-import">
@@ -746,6 +979,33 @@ Kaynak: ${plan.sourceUrl || "-"}`;
           >
             {SOURCE_KINDS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
           </select>
+          <select
+            value={filters.freshness}
+            onChange={(e) => setField("freshness", e.target.value)}
+            title="Yeni keşfedilen kampanyalar"
+          >
+            <option value="">Tüm tarihler</option>
+            <option value="24h">Son 24 saatte yeni</option>
+            <option value="7d">Son 7 günde yeni</option>
+          </select>
+          <div className="camp-inline">
+            <button
+              type="button"
+              className={`camp-toggle ${filters.liveState === "live" ? "on" : ""}`}
+              onClick={() => setField("liveState", "live")}
+              title="Canlı listede olan kampanyalar"
+            >
+              Canlı
+            </button>
+            <button
+              type="button"
+              className={`camp-toggle ${filters.liveState === "gone" ? "on" : ""}`}
+              onClick={() => setField("liveState", "gone")}
+              title="Canlı listeden kaldırılan kampanyalar"
+            >
+              Kapananlar
+            </button>
+          </div>
         </div>
 
         {showFilters ? (
@@ -789,10 +1049,19 @@ Kaynak: ${plan.sourceUrl || "-"}`;
               </select>
             </div>
             <div className="field">
-              <label>Kategori</label>
+              <label>Kategori (kaynak ağacı)</label>
               <select value={filters.category || ""} onChange={(e) => setField("category", e.target.value)}>
                 <option value="">Tümü</option>
-                {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                {(categoryTree.length ? categoryTree : categories.map((c) => ({ label: c, depth: 0 }))).map((c) => (
+                  <option key={c.label} value={c.label}>{"— ".repeat(c.depth)}{c.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>Kaynak sekmesi</label>
+              <select value={filters.mode || ""} onChange={(e) => setField("mode", e.target.value)}>
+                <option value="">Tümü</option>
+                {syncModes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
               </select>
             </div>
             <div className="camp-filter-checks">
@@ -804,6 +1073,27 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                 Doğrulanmış marka
               </button>
             </div>
+            {categoryNodes.length ? (
+              <div className="field camp-tree-field">
+                <label>Kaynak kategori ağacı ({categoryNodes.length} ana dal)</label>
+                <input
+                  value={catSearch}
+                  onChange={(e) => setCatSearch(e.target.value)}
+                  placeholder="Kategorilerde ara…"
+                  title="Kaynağın hiyerarşik kategori ağacında ara"
+                />
+                <div className="camp-tree">
+                  <CategoryTreeRows
+                    nodes={categoryNodes}
+                    expanded={expandedCats}
+                    onToggle={(id) => setExpandedCats((prev) => ({ ...prev, [id]: !prev[id] }))}
+                    selected={filters.category}
+                    onSelect={(label) => setField("category", label)}
+                    query={catSearch}
+                  />
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </section>
@@ -855,7 +1145,13 @@ Kaynak: ${plan.sourceUrl || "-"}`;
         <section className="camp-list">
           <div className="camp-list-head">
             <b>{visible.length} kampanya</b>
-            <span>Skor: oran, kalan bütçe, ödeme hızı, rekabet ve süreye göre yerel hesaplanır.</span>
+            <span>
+              {filters.sort === "source"
+                ? "Kaynak sayfasındaki canlı sıra."
+                : filters.sort === "fresh"
+                  ? "Yeni keşfedilenler en üstte."
+                  : "Skor: oran, kalan bütçe, ödeme hızı, rekabet ve süreye göre yerel hesaplanır."}
+            </span>
           </div>
 
           {loading ? (
@@ -911,7 +1207,9 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                       </button>
                     </div>
                     <span className="camp-card-score" title="Kesit uygunluk skoru">{score}</span>
-                    <span className="camp-card-rate">{c.rateLabel || (c.sourceType === "ad-link" ? "Bağlantı" : "—")}</span>
+                    <span className="camp-card-rate" title={c.sourceRateLabel ? `Kaynak etiketi: ${c.sourceRateLabel}` : ""}>
+                      {c.rateLabel || (c.sourceType === "ad-link" ? "Bağlantı" : "—")}
+                    </span>
                     {c.avatar ? <SafeImg src={c.avatar} alt={c.brand || c.organization} className="camp-card-avatar" /> : null}
                   </div>
                   <div className="camp-card-body">
@@ -924,6 +1222,11 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                       </p>
                       <div className="camp-badges">
                         {c.sourceType === "ad-link" ? <span className="camp-badge mint"><Icon name="link" size={11} /> {c.sourceProvider === "whop" ? "Whop bağlantısı" : c.sourceProvider === "contentrewards" ? "Content Rewards" : "Reklam bağlantısı"}</span> : null}
+                        {c.liveStatus === "gone" ? <span className="camp-badge warn"><Icon name="alert" size={11} /> Kaldırıldı</span> : null}
+                        {c.isNew ? <span className="camp-badge ok">Yeni</span> : null}
+                        {c.changedKeys?.length ? <span className="camp-badge warn">Değişti: {c.changedKeys.join(", ")}</span> : null}
+                        {c.sourceFundedAgo ? <span className="camp-badge funded" title="Kaynağın fonlama yaşı">{c.sourceFundedAgo} önce fonlandı</span> : null}
+                        {c.sourceMode && c.sourceMode !== "clipping" ? <span className="camp-badge mint">{c.sourceMode.toUpperCase()}</span> : null}
                         {c.favorite ? <span className="camp-badge fav"><Icon name="star" size={11} /> Favori</span> : null}
                         {c.isVerified ? <span className="camp-badge ok"><Icon name="check" size={11} /> Doğrulanmış</span> : null}
                         {!c.requiresApplication ? <span className="camp-badge mint">Başvurusuz</span> : <span className="camp-badge">Başvuru gerekir</span>}
@@ -942,7 +1245,16 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                     <span><small>Ödeme için</small><b>{c.minViewsToPayout ? `${compact(c.minViewsToPayout)} views` : "—"}</b></span>
                     <span><small>Kreatör başına</small><b>{money(c.earningsLeftPerCreator)}</b></span>
                     <span><small>Tahmini süre</small><b>{c.burnRate > 0 ? `${Math.round(c.daysLeft)} gün` : "—"}</b></span>
+                    {c.sourceSpentLabel || c.sourceTotalLabel ? (
+                      <span><small>Kaynak harcama</small><b>{c.sourceSpentLabel || money(c.budgetSpent)} / {c.sourceTotalLabel || money(c.budgetTotal)}</b></span>
+                    ) : null}
                   </div>
+                  {c.sourceProgress !== null && c.sourceProgress !== undefined ? (
+                    <div className="camp-progress" title={`Kaynak bütçe doluluğu: %${Math.round(c.sourceProgress)}`}>
+                      <span style={{ width: `${clamp(c.sourceProgress, 0, 100)}%` }} />
+                      <small>Kaynak doluluk %{Math.round(c.sourceProgress)}</small>
+                    </div>
+                  ) : null}
                 </article>
               );
             })
@@ -955,7 +1267,7 @@ Kaynak: ${plan.sourceUrl || "-"}`;
               <div className="panel-head">
                 <h3><Icon name="spark" size={16} /> Kampanya detayı</h3>
                 <div className="camp-filter-head-actions">
-                  {(selected.sourceType === "ad-link" || !selected.sourceType) && (selected.url || selected.id) ? (
+                  {(selected.sourceType === "ad-link" || selected.sourceType === "discover" || !selected.sourceType) && (selected.url || selected.id) ? (
                     <button
                       type="button"
                       className="btn tiny ghost"
@@ -990,6 +1302,9 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                         <div className="camp-hero-meta">
                           <span>{selected.rateLabel}</span>
                           <span>{money(selected.budgetLeft)} kaldı</span>
+                          {selected.sourceFundedAgo ? <span>{selected.sourceFundedAgo} önce fonlandı</span> : null}
+                          {selected.sourceProgress !== null && selected.sourceProgress !== undefined
+                            ? <span>Kaynak doluluk %{Math.round(selected.sourceProgress)}</span> : null}
                           {(dest.platforms || []).map((p) => <span key={p}>{p}</span>)}
                         </div>
                       </div>

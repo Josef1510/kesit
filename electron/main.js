@@ -1447,15 +1447,22 @@ ipcMain.handle("campaigns:load", async () => {
   return {
     ok: true,
     updatedAt: store.updatedAt,
-    campaigns: campaigns.filterAndSort(store.campaigns),
+    campaigns: campaigns.filterAndSort(store.campaigns, {}, store.source),
+    source: store.source || {},
+    changeLog: (store.changeLog || []).slice(0, 200),
     historyDays: Object.keys(store.history || {}).length ? Object.values(store.history).reduce((m, list) => Math.max(m, list.length), 0) : 0,
   };
 });
 
 ipcMain.handle("campaigns:refresh", async (_e, options) => {
   /* Filtreler renderer tarafında uygulanır; tüm kayıtlar döndürülür ki filtre sıfırlanınca liste kaybolmasın. */
-  return campaigns.refresh(userDataDir(), { pages: Number(options?.pages) || 2 });
+  return campaigns.refresh(userDataDir(), {
+    pages: Number(options?.pages) || 4,
+    mode: String(options?.mode || "clipping"),
+  });
 });
+
+ipcMain.handle("campaigns:changes", async () => campaigns.changeFeed(userDataDir()));
 
 ipcMain.handle("campaigns:detail", async (_e, id) => {
   const result = await campaigns.fetchCampaignDetail(id);
@@ -1520,6 +1527,15 @@ ipcMain.handle("campaigns:reread", async (_e, id) => {
     const before = key(prev);
     const after = key(next);
     const changes = Object.keys(before).filter((k) => before[k] !== after[k]);
+    if (changes.length) {
+      campaigns.addChangeLogEntries(userDataDir(), [{
+        at: new Date().toISOString(),
+        kind: "changed",
+        id: next.id,
+        title: next.title || prev.title || "Kampanya",
+        keys: changes,
+      }]);
+    }
     return {
       ok: true,
       campaign: next,

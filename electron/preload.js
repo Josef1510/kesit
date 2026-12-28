@@ -76,6 +76,7 @@ contextBridge.exposeInMainWorld("kesit", {
 
   campaignsLoad: () => ipcRenderer.invoke("campaigns:load"),
   campaignsRefresh: (options) => ipcRenderer.invoke("campaigns:refresh", options || {}),
+  campaignsChanges: () => ipcRenderer.invoke("campaigns:changes"),
   campaignsDetail: (id) => ipcRenderer.invoke("campaigns:detail", id),
   campaignsImport: (text) => ipcRenderer.invoke("campaigns:import", text),
   campaignsAdLink: (text) => ipcRenderer.invoke("campaigns:ad-link", text),
