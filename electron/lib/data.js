@@ -68,12 +68,23 @@ function stats(userData) {
 }
 
 function snapshot(userData) {
+  const { protectAccountRecord } = require("./storage-safe");
   const files = {};
   for (const entry of FILES) {
     const file = path.join(userData || "", entry.name);
     if (!fs.existsSync(file)) continue;
     const parsed = readJsonSafe(file);
-    if (parsed !== null) files[entry.name] = parsed;
+    if (parsed === null) continue;
+    if (entry.name === "accounts.json" && parsed && typeof parsed === "object") {
+      /* Yedek dosyası düz metin API anahtarı içermesin; aynı bilgisayarda geri yüklenince çözülür. */
+      const copy = { ...parsed };
+      for (const kind of ["ai", "publish", "browser", "profiles"]) {
+        if (Array.isArray(copy[kind])) copy[kind] = copy[kind].map((x) => protectAccountRecord(x));
+      }
+      files[entry.name] = copy;
+    } else {
+      files[entry.name] = parsed;
+    }
   }
   return {
     app: "Kesit",
@@ -130,8 +141,9 @@ async function restore(userData, targetFile) {
     const src = path.join(userData || "", entry.name);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(backupDir, entry.name));
   }
+  const { atomicWriteJson } = require("./storage-safe");
   for (const [name, value] of entries) {
-    fs.writeFileSync(path.join(userData || "", name), JSON.stringify(value, null, 2), "utf8");
+    atomicWriteJson(path.join(userData || "", name), value, { backup: false });
   }
   return { ok: true, restored: entries.map(([name]) => name), backupDir, file };
 }
@@ -167,4 +179,60 @@ async function exportCsv(userData) {
   return { ok: true, file: choice.filePath, count: items.length };
 }
 
-module.exports = { FILES, stats, snapshot, backup, restore, exportCsv };
+function collectLogs(userData, extraLog = "") {
+  const chunks = [];
+  const candidates = [
+    path.join(userData || "", "logs", "main.log"),
+    path.join(userData || "", "main.log"),
+    path.join(userData || "", "kesit.log"),
+    path.join(userData || "", "error.log"),
+  ];
+  for (const file of candidates) {
+    try {
+      if (fs.existsSync(file) && fs.statSync(file).isFile()) {
+        chunks.push(`--- ${path.basename(file)} ---\n` + fs.readFileSync(file, "utf8"));
+      }
+    } catch { /* log okunamadı */ }
+  }
+  if (extraLog) chunks.push(String(extraLog));
+  return chunks.join("\n");
+}
+
+/**
+ * Destek paketi: API anahtarı, kişisel yol ve özel metin içermeyen .zip.
+ * opts.noDialog / opts.targetPath verilirse native kaydet penceresi açılmaz (test / otomasyon).
+ */
+async function supportPackage(userData, opts = {}) {
+  const { buildSupportBundle } = require("./storage-safe");
+  const settingsData = opts.settingsData || readJsonSafe(path.join(userData || "", "settings.json")) || {};
+  const statsInfo = stats(userData);
+  const { buffer, entries } = buildSupportBundle({
+    userData,
+    appVersion: opts.version || opts.appVersion || "0.9.8",
+    versionInfo: { appVersion: opts.version || opts.appVersion || "0.9.8", electron: opts.electronVersion || process.versions.electron || "" },
+    settingsData,
+    statsData: { files: statsInfo.files.map((f) => ({ name: f.name, bytes: f.bytes, count: f.count })) },
+    logText: collectLogs(userData, opts.logText || ""),
+  });
+
+  let target = opts.targetPath || "";
+  if (!target && !opts.noDialog) {
+    const choice = await dialog.showSaveDialog({
+      title: "Kesit — destek paketi oluştur",
+      defaultPath: `kesit-destek-paketi-${dateSlug()}.zip`,
+      filters: [{ name: "ZIP arşivi", extensions: ["zip"] }],
+    });
+    if (choice.canceled || !choice.filePath) return { ok: false, canceled: true };
+    target = choice.filePath;
+  }
+  if (!target) {
+    const os = require("node:os");
+    target = path.join(os.tmpdir(), `kesit-destek-paketi-${Date.now()}.zip`);
+  }
+  if (path.extname(target).toLowerCase() !== ".zip") target += ".zip";
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, buffer);
+  return { ok: true, file: target, bytes: buffer.length, entries };
+}
+
+module.exports = { FILES, stats, snapshot, backup, restore, exportCsv, supportPackage };

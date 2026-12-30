@@ -92,6 +92,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [queue, setQueue] = useState([]);
   const [kitBusy, setKitBusy] = useState(false);
+  const [fixBusy, setFixBusy] = useState(false);
   const [editor, setEditor] = useState(null);
   const [editorRules, setEditorRules] = useState(null);
   const [editorBusy, setEditorBusy] = useState(false);
@@ -315,6 +316,17 @@ export default function App() {
       }
     });
   }, [notify, refreshWatchers]);
+
+  useEffect(() => {
+    if (!api?.onCampaignEvent) return undefined;
+    return api.onCampaignEvent((event) => {
+      if (!event || event.type !== "changes" || !Array.isArray(event.changes) || !event.changes.length) return;
+      const first = event.changes[0];
+      const title = String(first?.title || "Kampanya").slice(0, 38);
+      const extra = event.count > 1 ? ` (+${event.count - 1} kampanya daha)` : "";
+      notify(`Kampanya değişikliği: ${title}${extra} — Değişim Merkezi'nde incele.`, "warn");
+    });
+  }, [api, notify]);
 
   const update = (patch) => setSettings((prev) => ({ ...prev, ...patch }));
 
@@ -830,20 +842,34 @@ export default function App() {
   };
 
   const fixRules = async (index = null) => {
-    if (!api || !result.projectDir) return;
+    if (!api || !result.projectDir || fixBusy) return null;
+    setFixBusy(true);
     try {
       const response = await api.fixRules(result.projectDir, index);
       if (!response?.ok) {
         notify(response?.message || "Kurallar uygulanamadı.", "bad");
-        return;
+        return response || null;
       }
       if (Array.isArray(response.clips) && response.clips.length) {
         setResult((prev) => ({ ...prev, clips: response.clips }));
       }
-      notify(response.message || "Kampanya kuralları uygulandı.");
+      notify(response.message || "Kampanya kuralları uygulandı.", response.failures?.length ? "warn" : "ok");
+      return response;
     } catch (error) {
       notify(error?.message || "Kurallar uygulanamadı.", "bad");
+      return null;
+    } finally {
+      setFixBusy(false);
     }
+  };
+
+  const onClipUpdated = (updatedClip, message) => {
+    if (!updatedClip) return;
+    setResult((prev) => ({
+      ...prev,
+      clips: (prev.clips || []).map((c) => (Number(c.index) === Number(updatedClip.index) ? { ...c, ...updatedClip } : c)),
+    }));
+    if (message) notify(message);
   };
 
   const refreshMeta = async () => {
@@ -1216,6 +1242,8 @@ export default function App() {
               setBusy={setEditorBusy}
               sourceDuration={result.sourceDuration || source?.duration || 0}
               rules={editorRules}
+              settings={settings}
+              onUpdateSettings={update}
               onBack={closeEditor}
               onDone={finishEdit}
             />
@@ -1291,6 +1319,9 @@ export default function App() {
               onScenes={openScenes}
               onBulkReplace={bulkReplace}
               onFixRules={fixRules}
+              fixRulesBusy={fixBusy}
+              onUpdateSettings={update}
+              onClipUpdated={onClipUpdated}
               onRefreshMeta={refreshMeta}
               onDeliveryStatus={deliveryStatus}
               onDeliveryNote={deliveryNote}

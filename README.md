@@ -49,6 +49,15 @@ benzerdir, görsel tasarım tamamen özgündür.
 > diğer adlar ilgili sahiplerinin ticari markalarıdır. Kesit bu platformlarla
 > bağlı değildir; logolar tanımlama amaçlı özgün geometrik temsillerdir.
 
+## Yeni (v0.9.8) — Reddetme Kalkanı 2.0, Türkçe dolgu/sessizlik kesici, izleme listesi ve takip panosu
+
+- **Reddetme Kalkanı 2.0:** Min/max süre (±2 sn tolerans), en-boy oranı, `Caption:` kalıbı, zorunlu hashtag, `@mention`, yasaklı kelimeler ve logo/CTA/müzik/filigran kontrolleri. Her klip için **0–100 kalkan skoru** ve **Geçti / Kaldı / Elle kontrol** rozeti gösterilir (klip vurgu skorundan ayrıdır). **“Kurallara uygun düzelt”** metin onarımını (hashtag, `@mention`, yasaklı kelime temizliği, CTA ve zorunlu kalıp; “Bölüm 1” veya “Konuşma algılanamadığı için…” gibi teknik kalıntıları klibin kendi anından türetilen gerçek başlıkla değiştirme), süreyi kural aralığına kırpmayı, sesi **-14 LUFS / -1 dBTP** seviyesine eşitlemeyi ve CTA/logo bindirmeyi tek tıkla uygular. Sonuç kartlarında ve Editör'de **TikTok/Reels güvenli alan çerçevesi** ve altyazıları güvenli alana yukarı kaydırma seçeneği vardır.
+- **Türkçe dolgu & sessizlik kesici:** Transkript kelime zamanlarıyla dolgu adayları (`eee`, `ııı`…) ve eşik üstü sessizlikler listelenir. Anlam taşıyabilen kelimeler (`şey`, `yani`, `hani`) **kör kesim yapılmaması için varsayılan kapalıdır**; sen listeden tek tek açıp kapatabilir, “Tümünü aç / Tümünü kapat” ve min. sessizlik eşiğini kullanabilirsin. Kesme ve birleştirme yerel ffmpeg ile yapılır; `.srt` ve altyazı zamanları yeni oynatma süresine göre kaydırılır (`proje.json` içindeki kelime zamanları kaynak-zamanlı korunur). **“Önerilen kancayı ilk 2,5 sn'ye taşı”** en güçlü cümleyi klibin başına alır; kesme sınırında oluşan 0,25 sn altı yetim parçalar otomatik elenir.
+- **İzleme listesi + yan yana kural farkı + Windows bildirimi:** Kartlardaki **“İzle”** ile kampanyaları **İzlediklerim** sekmesine ekle. **“İzlediklerimi şimdi kontrol et”** yalnızca sen tıkladığında çalışır (otomatik zamanlayıcı yoktur). Oran (CPM), kalan bütçe, kural/brief metni veya kampanya kapanma değişiminde yerel **Windows bildirimi** ve uygulama içi **toast** gösterilir. “Değişimler” ve “Kuralları yeniden oku” akışındaki **“Farkı gör”** penceresi eski ve yeni kuralları alan alan ve satır satır **yan yana** karşılaştırır.
+- **Kampanya takip panosu + “Senin skorun”:** **Takip Panosu** sekmesinde `Keşif → Kuyrukta → Kesildi → Yüklendi → Ödeme bekleniyor → Ödendi / Reddedildi` sütunları bulunur. Yayın linkini, görüntülenmeyi ve ödemeyi **manuel** girebilir veya **CSV** ile içe aktarabilirsin (otomatik yükleme yoktur). Panoda onay oranı, toplam/ödenen/bekleyen tutarlar, gerçek CPM ve toplam görüntülenme özetlenir. Kartlarda gerçek verilerinden hesaplanan **“Senin skorun”** (0–100) ve bütçe yanma hızından tahmini **“bu hızla ~X günde biter”** rozetleri yer alır.
+- **Veri güvenliği & destek paketi:** `accounts.json` içindeki API anahtarları ve şifreler Windows `safeStorage` (DPAPI) ile şifreli tutulur (`enc:v1:`); düz metin kayıtlar ilk okumada otomatik şifreliye taşınır. `campaigns.json`, `library.json`, `submissions.json`, `settings.json` ve `watchers.json` atomik olarak yazılır ve son **10 yedek** `backups/` klasöründe saklanır. Ayarlar > **Verilerim** altındaki **“Destek paketi oluştur”**, API anahtarlarını, şifreleri, hesap kayıtlarını ve kişisel dosya/kullanıcı yollarını çıkarıp maskeleyen güvenli bir `.zip` üretir.
+- **Yerel doğrulama:** `npm run test:shield` (kalkan + backend/ESM mirror birebirlik testi), `npm run test:cleanup` (dolgu/sessizlik/kanca zamanlama), `npm run test:storage` (DPAPI göçü, atomik yazma, ZIP maskeleme), `npm run test:tracker` (izleme, diff, yanma hızı, pano, skor) ve `npm run test:meta` ile tüm çekirdek akışlar API anahtarı ve internet olmadan doğrulanır.
+
 ## Yeni (v0.9.7) — kaynağın kendi sistemini yansıtan canlı senkron, kategori ağacı ve değişim takibi
 
 - **Gerçek canlı kaynak senkronu:** Kaynağın her HTTP yanıtındaki `initialResults` bloklarının tamamı (2 × 50 = 100 kampanya), `nextPageHref` zinciri ve `servingId` okunur; her taramada yüzlerce **benzersiz** kampanya kayda alınır. Aynı ilk 50 reklamın tekrar etmesi giderildi. “Güncel listeyi çek” ve 2/4/6/10/16 sayfa seçimiyle tıklayınca taranır; otomatik tarama yoktur.
@@ -263,7 +272,7 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```bat
    git init
    git add .
-   git commit -m "Kesit v0.9.7 - Canli kaynak senkronu, kategori agaci ve degisim takibi"
+   git commit -m "Kesit v0.9.8 - Reddetme Kalkani 2.0, dolgu/sessizlik kesici, izleme ve takip panosu"
    ```
 2. GitHub’da yeni bir **public repository** oluştur, remote ekle ve push et:
    ```bat
@@ -273,10 +282,10 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```
 3. Sürüm etiketi oluştur:
    ```bat
-   git tag v0.9.7
-   git push origin v0.9.7
+   git tag v0.9.8
+   git push origin v0.9.8
    ```
-4. GitHub **Actions > Build Windows Portable** işi `v0.9.7` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.7.exe` **Releases** sayfasına yüklenir.
+4. GitHub **Actions > Build Windows Portable** işi `v0.9.8` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.8.exe` **Releases** sayfasına yüklenir.
    Workflow, `python-runtime/` ve `models/` klasörlerini CI sırasında oluşturur; bu büyük dosyalar repoya eklenmez (`.gitignore`).
    EXE; ffmpeg/ffprobe/yt-dlp, gömülü Python, Whisper modeli, demo videolar ve örnek projeyle birlikte paketlenir.
 5. Kullanıcılar **Releases** sayfasından EXE’yi indirip çift tıklar; kurulum/CMD/API anahtarı gerekmez.

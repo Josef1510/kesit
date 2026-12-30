@@ -15,6 +15,7 @@ const { generateClipMeta } = require("./meta-agent");
 const { generateHookWav } = require("./tts");
 const accountsStore = require("./accounts");
 const { rulesFromSettings, applyCampaignRules, checkClipRules, campaignTopics, normalizeTags } = require("./campaign-rules");
+const { atomicWriteJson } = require("./storage-safe");
 
 /* Altyazı yerel ayarı: dil kodundan bölge koduna (tr → tr-TR). */
 const CAPTION_LOCALES = {
@@ -620,13 +621,56 @@ function existingFile(file) {
   }
 }
 
+/**
+ * Çıktı MP4 sesini video akışını yeniden kodlamadan -14 LUFS / -1 dBTP seviyesine getirir.
+ * Müzik karışımı (amix) ve hız değişiminden SONRA tek kez çalıştırılır.
+ */
+async function normalizeOutputAudio(output, signal, emit, opts = {}) {
+  if (!output || !fs.existsSync(output)) return false;
+  if (opts.mute || opts.masterAudio === false) return false;
+  const dir = path.dirname(output);
+  const tmp = path.join(dir, `.loudnorm-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString("hex")}.mp4`);
+  try {
+    await runFFmpeg(
+      [
+        "-i", output,
+        "-map", "0:v:0?", "-map", "0:a:0?",
+        "-c:v", "copy",
+        "-af", "loudnorm=I=-14:TP=-1:LRA=11",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+        "-movflags", "+faststart",
+        "-y", tmp,
+      ],
+      { cwd: dir, signal }
+    );
+    if (!fs.existsSync(tmp) || fs.statSync(tmp).size < 512) throw new Error("Ses normalizasyon çıktısı oluşmadı.");
+    try {
+      fs.renameSync(tmp, output);
+    } catch (renameError) {
+      if (["EXDEV", "EPERM", "EBUSY", "EACCES"].includes(renameError?.code)) {
+        fs.copyFileSync(tmp, output);
+        try { fs.unlinkSync(tmp); } catch {}
+      } else {
+        throw renameError;
+      }
+    }
+    return true;
+  } catch (error) {
+    if (signal?.aborted || error?.cancelled) throw error;
+    emit?.({ type: "log", message: `Ses normalizasyonu (-14 LUFS) atlandı: ${String(error?.message || error).slice(0, 160)}` });
+    return false;
+  } finally {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+  }
+}
+
 /** Logo/watermark filtresi: genişlik çıktı genişliğinin ayarlı oranıdır. */
-function logoFilter(settings, target) {
+function logoFilter(settings, target, safeZone = false) {
   const scale = clamp(Number(settings.logoScale) || 0.12, 0.04, 0.5);
   const opacity = clamp(Number(settings.logoOpacity) || 0.85, 0.1, 1);
   const logoW = Math.max(2, even(target.width * scale));
-  const padX = Math.round(target.width * 0.04);
-  const padY = Math.round(target.height * 0.04);
+  const padX = Math.round(target.width * (safeZone ? 0.15 : 0.04));
+  const padY = Math.round(target.height * (safeZone ? 0.15 : 0.04));
   const position = String(settings.logoPosition || "top-right");
   const x = position.includes("left") ? `${padX}` : `W-w-${padX}`;
   const y = position.includes("bottom") ? `H-h-${padY}` : `${padY}`;
@@ -663,20 +707,27 @@ async function renderClip({ clip, settings, source, faces, workDir, clipsDir, si
       highlight: settings.captionHighlight || "",
       shadow: settings.captionShadow !== false,
       timeScale: 1 / speed,
+      safeZone: Boolean(clip.safeZone ?? settings.safeZone),
+      safeZoneShiftCaptions: (clip.safeZoneShiftCaptions ?? settings.safeZoneShiftCaptions) !== false,
+      ctaText: clip.ctaApplied === false ? "" : String(clip.overlayCta ?? settings.overlayCta ?? ""),
     });
     fs.writeFileSync(path.join(workDir, assName), ass, "utf8");
   }
 
   const output = path.join(clipsDir, `klip-${String(clip.index).padStart(2, "0")}.mp4`);
+  const safeZoneOn = Boolean(clip.safeZone ?? settings.safeZone);
   const chain = buildFilters({ clip, settings, source, faces, assName, target });
 
-  const logoPath = existingFile(settings.logoFile) ? settings.logoFile : null;
-  const musicPath = existingFile(settings.musicFile) ? settings.musicFile : null;
+  const logoCandidate = clip.logoFile || settings.logoFile;
+  const musicCandidate = clip.musicFile || settings.musicFile;
+  const logoPath = clip.logoApplied === false ? null : (existingFile(logoCandidate) ? logoCandidate : null);
+  const musicPath = existingFile(musicCandidate) ? musicCandidate : null;
 
   const audioFilters = [];
   if (settings.denoise) audioFilters.push("afftdn=nf=-25");
   if (Math.abs(speed - 1) > 0.001) audioFilters.push(`atempo=${speed}`);
-  if (settings.masterAudio !== false) audioFilters.push("loudnorm=I=-14:TP=-1.5:LRA=11");
+  /* Son loudnorm normalde tüm render + müzik karışımı bittikten sonra normalizeOutputAudio ile yapılır.
+     Parça içi render'larda (skipFinalLoudnorm) parça başına loudnorm uygulanmaz; birleşim sonrası tek geçiş yapılır. */
 
   /* Kaynak girdisi klip süresi kadar okunur (hız değişince taşmasın). */
   const inputArgs = ["-ss", clip.start.toFixed(3), "-t", clip.duration.toFixed(3), "-i", source.path];
@@ -689,7 +740,7 @@ async function renderClip({ clip, settings, source, faces, workDir, clipsDir, si
 
   const filters = [];
   if (logoPath) {
-    const logo = logoFilter(settings, target);
+    const logo = logoFilter(settings, target, safeZoneOn);
     filters.push(`[0:v]${chain}[vb]`);
     filters.push(logo.prep);
     filters.push(`${logo.overlay}[vout]`);
@@ -752,6 +803,11 @@ async function renderClip({ clip, settings, source, faces, workDir, clipsDir, si
     emit({ type: "log", message: `${encoder.name} kullanılamadı; CPU (x264) ile tekrar deneniyor.` });
     encoder = encoderArgs({ ...settings, encoder: "cpu" });
     await renderOnce(encoder.args);
+  }
+
+  let normalizedAudio = false;
+  if (!settings.mute && settings.masterAudio !== false && !settings.skipFinalLoudnorm) {
+    normalizedAudio = await normalizeOutputAudio(output, signal, emit, settings);
   }
 
   const srtPath = path.join(clipsDir, `klip-${String(clip.index).padStart(2, "0")}.srt`);
@@ -826,7 +882,13 @@ async function renderClip({ clip, settings, source, faces, workDir, clipsDir, si
     sizeBytes: fs.existsSync(output) ? fs.statSync(output).size : 0,
     width: target.width,
     height: target.height,
+    aspect: settings.aspect || clip.aspect || "9:16",
     encoder: encoder.id,
+    normalizedAudio,
+    overlayCta: clip.overlayCta !== undefined ? clip.overlayCta : (settings.overlayCta || ""),
+    ctaApplied: clip.ctaApplied !== false,
+    safeZone: safeZoneOn,
+    safeZoneShiftCaptions: (clip.safeZoneShiftCaptions ?? settings.safeZoneShiftCaptions) !== false,
   };
 
   emit({ type: "clip", clip: result });
@@ -1534,7 +1596,7 @@ async function runPipeline({ payload, settings, emit }) {
         srt: c.subtitle ? path.basename(c.subtitle) : null,
       })),
     };
-    fs.writeFileSync(path.join(projectDir, "proje.json"), JSON.stringify(summary, null, 2), "utf8");
+    atomicWriteJson(path.join(projectDir, "proje.json"), summary);
 
     emit({
       type: "done",
@@ -1590,21 +1652,30 @@ function wordsInRange(words, start, end, removed = new Set()) {
     !removed.has(i)
     && Number.isFinite(w.start) && Number.isFinite(w.end)
     && w.end > start + 0.02 && w.start < end - 0.02
-  ));
+  )).sort((a, b) => a.start - b.start);
 }
 
 function sentencesInRange(sentences, start, end) {
   return (Array.isArray(sentences) ? sentences : [])
     .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > start && s.start < end)
-    .map((s) => ({ ...s, start: Math.max(start, s.start), end: Math.min(end, s.end) }));
+    .map((s) => ({ ...s, start: Math.max(start, s.start), end: Math.min(end, s.end) }))
+    .sort((a, b) => a.start - b.start);
 }
 
 async function renderSegmentsClip({ clip, settings, source, workDir, clipsDir, signal, emit, captionLocale }) {
-  const segments = normalizeSegments(clip.segments, { min: 0, max: Number(source.duration) || Infinity, minDuration: 0.25, maxSegments: 120 });
+  const preserveOrder = Boolean(clip.preserveSegmentOrder || clip.preserveOrder);
+  const segments = normalizeSegments(clip.segments, { min: 0, max: Number(source.duration) || Infinity, minDuration: 0.25, maxSegments: 120, preserveOrder });
   const useSegments = segments.length > 1 || (segments.length === 1 && (Math.abs(segments[0].start - clip.start) > 0.05 || Math.abs(segments[0].end - clip.end) > 0.05));
   if (!useSegments) {
     const rendered = await renderClip({ clip: { ...clip, segments: undefined }, settings, source, faces: [], workDir, clipsDir, signal, onProgress: () => {}, emit, captionLocale });
-    return { rendered, finalWords: rendered.words || clip.words || [], finalSentences: rendered.sentences || clip.sentences || [], finalDuration: rendered.duration, segments: [{ start: clip.start, end: clip.end }] };
+    return {
+      rendered,
+      finalWords: wordsInRange(rendered.words || clip.words || [], clip.start, clip.end),
+      finalSentences: sentencesInRange(rendered.sentences || clip.sentences || [], clip.start, clip.end),
+      finalDuration: rendered.duration,
+      segments: [{ start: clip.start, end: clip.end }],
+      normalizedAudio: Boolean(rendered.normalizedAudio),
+    };
   }
 
   const segmentDir = path.join(workDir, `segs-${clip.index}`);
@@ -1622,6 +1693,8 @@ async function renderSegmentsClip({ clip, settings, source, workDir, clipsDir, s
       sentences: sentencesInRange(clip.sentences, seg.start, seg.end),
       coverTime: null,
       hookTitle: i === 0 ? clip.title : "",
+      overlayCta: i === 0 ? clip.overlayCta : "",
+      ctaApplied: clip.ctaApplied,
     };
     const segSettings = {
       ...settings,
@@ -1630,6 +1703,7 @@ async function renderSegmentsClip({ clip, settings, source, workDir, clipsDir, s
       smartThumb: false,
       coverTitle: false,
       spokenHook: false,
+      skipFinalLoudnorm: true,
     };
     emit({ type: "log", message: `Timeline parçası ${i + 1}/${segments.length} render ediliyor (${(seg.start).toFixed(2)}s–${seg.end.toFixed(2)}s)…` });
     const result = await renderClip({ clip: segClip, settings: segSettings, source, faces: [], workDir, clipsDir: segmentDir, signal, onProgress: () => {}, emit, captionLocale });
@@ -1640,6 +1714,9 @@ async function renderSegmentsClip({ clip, settings, source, workDir, clipsDir, s
   fs.writeFileSync(concatList, renderedSegments.map((s) => `file '${s.result.output.replace(/\\\\/g, "/")}'`).join("\n"), "utf8");
   const output = path.join(clipsDir, `klip-${String(clip.index).padStart(2, "0")}.mp4`);
   await runFFmpeg(["-f", "concat", "-safe", "0", "-i", concatList, "-c", "copy", "-movflags", "+faststart", "-y", output], { cwd: workDir, signal });
+  const normalizedAudio = !settings.mute && settings.masterAudio !== false
+    ? await normalizeOutputAudio(output, signal, emit, settings)
+    : false;
 
   const speed = clamp(Number(clip.speed) || 1, 0.5, 2);
   const outputWords = remapWords(clip.words, segments, speed);
@@ -1648,8 +1725,8 @@ async function renderSegmentsClip({ clip, settings, source, workDir, clipsDir, s
   const merged = { ...clip, start: 0, end: finalDuration, duration: finalDuration, words: outputWords, sentences: outputSentences, segments };
 
   // Store source-timestamp words/sentences for editor, but output-timeline for SRT.
-  const finalWords = (Array.isArray(clip.words) ? clip.words : []).filter((w) => Number.isFinite(w.start) && Number.isFinite(w.end) && segments.some((seg) => w.end > seg.start + 0.02 && w.start < seg.end - 0.02));
-  const finalSentences = (Array.isArray(clip.sentences) ? clip.sentences : []).filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && segments.some((seg) => s.end > seg.start && s.start < seg.end)).map((s) => ({ ...s }));
+  const finalWords = wordsInRange(clip.words, -Infinity, Infinity).filter((w) => segments.some((seg) => w.end > seg.start + 0.02 && w.start < seg.end - 0.02));
+  const finalSentences = sentencesInRange(clip.sentences, -Infinity, Infinity).filter((s) => segments.some((seg) => s.end > seg.start && s.start < seg.end));
 
   const timing = clamp(Number(clip.captionTiming ?? settings.captionTiming) || 0, -0.5, 0.5);
   const captionsOn = settings.captions !== false && clip.captions !== false;
@@ -1680,7 +1757,7 @@ async function renderSegmentsClip({ clip, settings, source, workDir, clipsDir, s
   }
   let coverTitled = false;
   if (settings.coverTitle && fs.existsSync(thumb)) {
-    coverTitled = await overlayCoverTitle(thumb, edit?.coverTitleText || clip.coverTitleText || clip.title, workDir, signal);
+    coverTitled = await overlayCoverTitle(thumb, clip.coverTitleText || clip.title, workDir, signal);
   }
 
   const rendered = {
@@ -1692,19 +1769,27 @@ async function renderSegmentsClip({ clip, settings, source, workDir, clipsDir, s
     captions: captionsOn,
     captionTiming: timing,
     speed,
-    watermark: Boolean(existingFile(settings.logoFile)),
-    music: Boolean(existingFile(settings.musicFile) && !settings.mute),
+    watermark: Boolean(renderedSegments[0]?.result?.watermark),
+    music: Boolean(renderedSegments[0]?.result?.music),
     coverTitle: coverTitled,
     coverTime: Number.isFinite(coverTime) ? coverTime : null,
     sizeBytes: fs.existsSync(output) ? fs.statSync(output).size : 0,
-    width: targetSize(settings.aspect, resolutionShortSide(settings.resolution)).width,
-    height: targetSize(settings.aspect, resolutionShortSide(settings.resolution)).height,
+    width: targetSize(settings.aspect || clip.aspect || "9:16", resolutionShortSide(settings.resolution)).width,
+    height: targetSize(settings.aspect || clip.aspect || "9:16", resolutionShortSide(settings.resolution)).height,
+    aspect: settings.aspect || clip.aspect || "9:16",
     encoder: renderedSegments[0]?.result?.encoder || "x264",
     duration: finalDuration,
-    start: segments[0].start,
-    end: segments[segments.length - 1].end,
+    start: Math.min(...segments.map((s) => s.start)),
+    end: Math.max(...segments.map((s) => s.end)),
+    segments: segments.map((s) => ({ ...s })),
+    preserveSegmentOrder: preserveOrder,
+    overlayCta: clip.overlayCta !== undefined ? clip.overlayCta : (settings.overlayCta || ""),
+    ctaApplied: clip.ctaApplied !== false,
+    safeZone: Boolean(clip.safeZone ?? settings.safeZone),
+    safeZoneShiftCaptions: (clip.safeZoneShiftCaptions ?? settings.safeZoneShiftCaptions) !== false,
+    normalizedAudio,
   };
-  return { rendered, finalWords, finalSentences, finalDuration, segments };
+  return { rendered, finalWords, finalSentences, finalDuration, segments, normalizedAudio };
 }
 
 async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, createNew = false }) {
@@ -1758,24 +1843,37 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
   if (!(end > start)) throw new Error("Bitiş zamanı başlangıçtan büyük olmalı.");
 
   const baseSettings = { ...(summary.settings || {}) };
+  for (const key of ["logoFile", "musicFile", "aspect", "resolution", "overlayCta", "safeZone", "safeZoneShiftCaptions"]) {
+    if (edit && edit[key] !== undefined) baseSettings[key] = edit[key];
+  }
   const speed = clamp(Number(edit?.speed ?? old.speed ?? baseSettings.clipSpeed ?? 1) || 1, 0.5, 2);
+  const preserveOrder = Boolean(edit?.preserveOrder ?? edit?.preserveSegmentOrder ?? (Array.isArray(edit?.segments) ? false : old.preserveSegmentOrder));
+  const segmentInput = Array.isArray(edit?.segments) && edit.segments.length
+    ? edit.segments
+    : (edit?.start === undefined && edit?.end === undefined && Array.isArray(old.segments) && old.segments.length
+      ? old.segments
+      : [{ start, end }]);
   const segments = normalizeSegments(
-    Array.isArray(edit?.segments) && edit.segments.length ? edit.segments : [{ start, end }],
-    { min: 0, max: total || Infinity, minDuration: 0.25, maxSegments: 120 }
+    segmentInput,
+    { min: 0, max: total || Infinity, minDuration: 0.25, maxSegments: 120, preserveOrder }
   );
   const safeSegments = segments.length ? segments : [{ start, end }];
-  const segStart = safeSegments[0].start;
-  const segEnd = safeSegments[safeSegments.length - 1].end;
+  const segStart = Math.min(...safeSegments.map((s) => s.start));
+  const segEnd = Math.max(...safeSegments.map((s) => s.end));
 
   const removed = new Set((Array.isArray(edit?.removedWords) ? edit.removedWords : []).map(Number).filter(Number.isFinite));
-  const baseWords = Array.isArray(old.words) ? old.words : [];
+  const baseWords = Array.isArray(edit?.words) ? edit.words : (Array.isArray(old.words) ? old.words : []);
   const keptWords = baseWords.filter((w, i) => (
     !removed.has(i) && Number.isFinite(w.start) && Number.isFinite(w.end)
   ));
-  const words = keptWords.filter((w) => safeSegments.some((seg) => w.end > seg.start + 0.02 && w.start < seg.end - 0.02));
-  const sentences = (Array.isArray(old.sentences) ? old.sentences : [])
+  const words = keptWords
+    .filter((w) => safeSegments.some((seg) => w.end > seg.start + 0.02 && w.start < seg.end - 0.02))
+    .sort((a, b) => a.start - b.start);
+  const sentenceSource = Array.isArray(edit?.sentences) ? edit.sentences : (Array.isArray(old.sentences) ? old.sentences : []);
+  const sentences = sentenceSource
     .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && safeSegments.some((seg) => s.end > seg.start && s.start < seg.end))
-    .map((s) => ({ ...s }));
+    .map((s) => ({ ...s }))
+    .sort((a, b) => a.start - b.start);
 
   const captions = edit?.captions !== false && baseSettings.captions !== false;
   const captionTiming = clamp(Number(edit?.captionTiming ?? old.captionTiming ?? baseSettings.captionTiming) || 0, -0.5, 0.5);
@@ -1805,6 +1903,15 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
     captionTiming,
     coverTime,
     coverTitleText: String(edit?.coverTitleText ?? old.coverTitleText ?? "").trim() || "",
+    preserveSegmentOrder: preserveOrder,
+    overlayCta: edit?.overlayCta !== undefined ? String(edit.overlayCta || "") : (old.overlayCta ?? baseSettings.overlayCta ?? ""),
+    ctaApplied: edit?.ctaApplied !== undefined ? Boolean(edit.ctaApplied) : old.ctaApplied,
+    safeZone: Boolean(edit?.safeZone ?? old.safeZone ?? baseSettings.safeZone),
+    safeZoneShiftCaptions: (edit?.safeZoneShiftCaptions ?? old.safeZoneShiftCaptions ?? baseSettings.safeZoneShiftCaptions) !== false,
+    logoApplied: edit?.logoApplied !== undefined ? Boolean(edit.logoApplied) : old.logoApplied,
+    musicApplied: edit?.musicApplied !== undefined ? Boolean(edit.musicApplied) : old.musicApplied,
+    logoFile: baseSettings.logoFile || old.logoFile || "",
+    musicFile: baseSettings.musicFile || old.musicFile || "",
   };
   const faces = [];
   const clipsDir = path.join(projectDir, "klipler");
@@ -1851,7 +1958,23 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
     coverTitleText: clip.coverTitleText || "",
     speed: rendered.speed || speed,
     coverTitle: Boolean(rendered.coverTitle),
-    segments: renderedBundle.segments || clip.segments || [{ start: clip.start, end: clip.end }],
+    segments: (renderedBundle.segments || clip.segments || [{ start: clip.start, end: clip.end }]).map((s) => ({ ...s })),
+    preserveSegmentOrder: Boolean(rendered.preserveSegmentOrder ?? clip.preserveSegmentOrder),
+    overlayCta: rendered.overlayCta ?? clip.overlayCta ?? "",
+    ctaApplied: rendered.ctaApplied !== false,
+    safeZone: Boolean(rendered.safeZone),
+    safeZoneShiftCaptions: rendered.safeZoneShiftCaptions !== false,
+    width: rendered.width || clip.width || null,
+    height: rendered.height || clip.height || null,
+    aspect: rendered.aspect || baseSettings.aspect || old.aspect || "9:16",
+    watermark: Boolean(rendered.watermark),
+    music: Boolean(rendered.music),
+    logoApplied: Boolean(rendered.watermark || edit?.logoApplied || old.logoApplied),
+    musicApplied: Boolean(rendered.music || edit?.musicApplied || old.musicApplied),
+    normalizedAudio: Boolean(rendered.normalizedAudio),
+    logoFile: baseSettings.logoFile || old.logoFile || "",
+    musicFile: baseSettings.musicFile || old.musicFile || "",
+    text: clip.text,
     sizeBytes: rendered.sizeBytes || 0,
     file: path.basename(rendered.output),
     srt: rendered.subtitle ? path.basename(rendered.subtitle) : null,
@@ -1864,7 +1987,7 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
     summary.clips[index] = updated;
   }
   summary.updatedAt = new Date().toISOString();
-  fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+  atomicWriteJson(summaryPath, summary);
 
   const clipFile = path.join(clipsDir, updated.file);
   const thumbFile = path.join(clipsDir, updated.file.replace(/\.mp4$/i, ".jpg"));
@@ -1876,6 +1999,7 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
     score: updated.score,
     agentScores: updated.agentScores || {},
     wps: updated.wps || 0,
+    text: updated.text || "",
     title: updated.title,
     description: updated.description || "",
     hashtags: updated.hashtags || [],
@@ -1886,43 +2010,65 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
     captions: updated.captions !== false,
     captionTiming: updated.captionTiming || 0,
     coverTime: updated.coverTime ?? null,
+    coverTitleText: updated.coverTitleText || "",
     speed: updated.speed || speed,
     edited: true,
+    file: updated.file,
     output: clipFile,
     thumb: fs.existsSync(thumbFile) ? thumbFile : null,
     subtitle: updated.srt && fs.existsSync(path.join(clipsDir, updated.srt)) ? path.join(clipsDir, updated.srt) : null,
     sizeBytes: fs.existsSync(clipFile) ? fs.statSync(clipFile).size : 0,
     tags: Array.isArray(updated.tags) ? updated.tags : [],
+    segments: updated.segments || [],
+    preserveSegmentOrder: Boolean(updated.preserveSegmentOrder),
+    overlayCta: updated.overlayCta || "",
+    ctaApplied: updated.ctaApplied !== false,
+    safeZone: Boolean(updated.safeZone),
+    safeZoneShiftCaptions: updated.safeZoneShiftCaptions !== false,
+    width: updated.width || null,
+    height: updated.height || null,
+    aspect: updated.aspect || "9:16",
+    watermark: Boolean(updated.watermark),
+    music: Boolean(updated.music),
+    logoApplied: Boolean(updated.logoApplied),
+    musicApplied: Boolean(updated.musicApplied),
+    normalizedAudio: Boolean(updated.normalizedAudio),
+    logoFile: updated.logoFile || "",
+    musicFile: updated.musicFile || "",
     campaignRuleCheck: updated.campaignRuleCheck || null,
   };
-  if (summary.campaign?.enabled) {
-    const rules = rulesFromSettings({ ...(summary.settings || {}), campaignEnabled: true }, {
+  const campaignRules = edit?.rulesOverride && typeof edit.rulesOverride === "object"
+    ? { ...edit.rulesOverride, enabled: true }
+    : rulesFromSettings({ ...(summary.settings || {}), campaignEnabled: Boolean(summary.campaign?.enabled || summary.settings?.campaignEnabled) }, {
       ...(summary.campaignInfo || {}),
-      ...summary.campaign,
+      ...(summary.campaign || {}),
     });
-    applyCampaignRules(updated, rules);
-    /* Editörde kullanıcının elle değiştirdiği alanları kampanya motoru ezmesin;
-       yine de kural kontrolü güncel hâliyle yapılsın. */
-    const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
-    const keep = {
-      title: edit?.title !== undefined && String(edit.title).trim() !== String(old.title || "").trim(),
-      description: edit?.description !== undefined && String(edit.description).trim() !== String(old.description || "").trim(),
-      hashtags: Array.isArray(edit?.hashtags) && !same(edit.hashtags, old.hashtags),
-      tags: Array.isArray(edit?.tags) && !same(
-        (edit.tags || []).map((t) => String(t || "").trim().replace(/^#/, "").toLocaleLowerCase("tr-TR")),
-        (old.tags || []).map((t) => String(t || "").trim().toLocaleLowerCase("tr-TR"))
-      ),
-    };
-    for (const field of ["title", "description", "hashtags", "tags"]) {
-      if (keep[field]) {
-        updated[field] = clip[field];
-        resultClip[field] = clip[field];
+  if (campaignRules.enabled) {
+    if (!edit?.preserveMeta) {
+      applyCampaignRules(updated, campaignRules);
+      /* Editörde kullanıcının elle değiştirdiği alanları kampanya motoru ezmesin;
+         yine de kural kontrolü güncel hâliyle yapılsın. */
+      const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+      const keep = {
+        title: edit?.title !== undefined && String(edit.title).trim() !== String(old.title || "").trim(),
+        description: edit?.description !== undefined && String(edit.description).trim() !== String(old.description || "").trim(),
+        hashtags: Array.isArray(edit?.hashtags) && !same(edit.hashtags, old.hashtags),
+        tags: Array.isArray(edit?.tags) && !same(
+          (edit.tags || []).map((t) => String(t || "").trim().replace(/^#/, "").toLocaleLowerCase("tr-TR")),
+          (old.tags || []).map((t) => String(t || "").trim().toLocaleLowerCase("tr-TR"))
+        ),
+      };
+      for (const field of ["title", "description", "hashtags", "tags"]) {
+        if (keep[field]) {
+          updated[field] = clip[field];
+          resultClip[field] = clip[field];
+        }
       }
     }
-    updated.campaignRuleCheck = checkClipRules(updated, rules);
+    updated.campaignRuleCheck = checkClipRules(updated, campaignRules);
     resultClip.campaignRuleCheck = updated.campaignRuleCheck;
     summary.clips[createNew ? summary.clips.length - 1 : index] = updated;
-    fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+    atomicWriteJson(summaryPath, summary);
   }
 
   return { ok: true, clip: resultClip, message: `Klip yeniden render edildi (${rendered.duration.toFixed(1)} sn).` };
@@ -2044,6 +2190,7 @@ async function renderSceneClip({ projectDir, sceneIds = [], options = {}, emit =
         smartThumb: false,
         coverTitle: false,
         spokenHook: false,
+        skipFinalLoudnorm: true,
       };
       emit({ type: "log", message: `Sahne ${scene.index + 1}/${chosen.length} render ediliyor…` });
       const result = await renderClip({
@@ -2073,6 +2220,9 @@ async function renderSceneClip({ projectDir, sceneIds = [], options = {}, emit =
       ["-f", "concat", "-safe", "0", "-i", concatList, "-c", "copy", "-movflags", "+faststart", "-y", output],
       { cwd: workDir }
     );
+    const sceneNormalizedAudio = !baseSettings.mute && baseSettings.masterAudio !== false
+      ? await normalizeOutputAudio(output, new AbortController().signal, emit, baseSettings)
+      : false;
 
     const mergedWords = [];
     let offset = 0;
@@ -2130,11 +2280,14 @@ async function renderSceneClip({ projectDir, sceneIds = [], options = {}, emit =
       srt: fs.existsSync(srtPath) ? path.basename(srtPath) : null,
       thumbMeta: null,
       encoder: renderedSegments[0]?.result?.encoder || null,
+      normalizedAudio: sceneNormalizedAudio,
+      width: renderedSegments[0]?.result?.width || null,
+      height: renderedSegments[0]?.result?.height || null,
       updatedAt: new Date().toISOString(),
     };
     summary.clips = [...clips, updated];
     summary.updatedAt = new Date().toISOString();
-    fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+    atomicWriteJson(summaryPath, summary);
 
     const resultClip = {
       ...updated,
@@ -2154,4 +2307,4 @@ async function renderSceneClip({ projectDir, sceneIds = [], options = {}, emit =
   }
 }
 
-module.exports = { startPipeline, cancelPipeline, buildSrt, rerenderClip, renderSceneClip };
+module.exports = { startPipeline, cancelPipeline, buildSrt, rerenderClip, renderSceneClip, normalizeOutputAudio };

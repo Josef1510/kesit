@@ -55,6 +55,8 @@ contextBridge.exposeInMainWorld("kesit", {
   exportClips: (files) => ipcRenderer.invoke("clips:export", files),
   projectKit: (dir) => ipcRenderer.invoke("project:kit", dir),
   fixRules: (dir, index) => ipcRenderer.invoke("project:fixRules", dir, index ?? null),
+  cleanupPreview: (dir, index, options) => ipcRenderer.invoke("clip:cleanupPreview", dir, index, options || {}),
+  cleanupApply: (dir, index, payload) => ipcRenderer.invoke("clip:cleanupApply", dir, index, payload || {}),
   reRender: (dir, index, edit) => ipcRenderer.invoke("clip:rerender", dir, index, edit),
   rerenderClip: (dir, index, edit) => ipcRenderer.invoke("clip:rerender", dir, index, edit),
   deleteClip: (dir, index) => ipcRenderer.invoke("clip:delete", dir, index),
@@ -81,6 +83,8 @@ contextBridge.exposeInMainWorld("kesit", {
   campaignsImport: (text) => ipcRenderer.invoke("campaigns:import", text),
   campaignsAdLink: (text) => ipcRenderer.invoke("campaigns:ad-link", text),
   campaignsFavorite: (id, value) => ipcRenderer.invoke("campaigns:favorite", id, value),
+  campaignsWatch: (id, value) => ipcRenderer.invoke("campaigns:watch", id, value),
+  campaignsCheckWatched: () => ipcRenderer.invoke("campaigns:checkWatched"),
   campaignsReread: (id) => ipcRenderer.invoke("campaigns:reread", id),
   campaignsClear: () => ipcRenderer.invoke("campaigns:clear"),
   campaignsStart: (payload) => ipcRenderer.invoke("campaigns:start", payload),
@@ -90,11 +94,15 @@ contextBridge.exposeInMainWorld("kesit", {
   submissionsUpdate: (id, patch) => ipcRenderer.invoke("submissions:update", id, patch),
   submissionsRemove: (id) => ipcRenderer.invoke("submissions:remove", id),
   submissionsCsv: () => ipcRenderer.invoke("submissions:csv"),
+  submissionsBoard: () => ipcRenderer.invoke("submissions:board"),
+  submissionsUpsert: (payload) => ipcRenderer.invoke("submissions:upsert", payload),
+  submissionsImportCsv: (text) => ipcRenderer.invoke("submissions:importCsv", text),
 
   dataStats: () => ipcRenderer.invoke("data:stats"),
   dataBackup: () => ipcRenderer.invoke("data:backup"),
   dataRestore: (file) => ipcRenderer.invoke("data:restore", file),
   dataOpenFolder: () => ipcRenderer.invoke("data:open-folder"),
+  dataSupportPackage: (opts) => ipcRenderer.invoke("data:supportPackage", opts || {}),
 
   reveal: (file) => ipcRenderer.invoke("shell:reveal", file),
   openLink: (url) => ipcRenderer.invoke("shell:open-link", url),
@@ -119,5 +127,11 @@ contextBridge.exposeInMainWorld("kesit", {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on("watch:event", handler);
     return () => ipcRenderer.removeListener("watch:event", handler);
+  },
+
+  onCampaignEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("campaigns:event", handler);
+    return () => ipcRenderer.removeListener("campaigns:event", handler);
   },
 });

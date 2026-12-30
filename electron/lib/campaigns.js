@@ -72,18 +72,30 @@ function storeFile(userData) {
   return path.join(userData || "", "campaigns.json");
 }
 
+function cleanWatchedIds(list) {
+  if (!Array.isArray(list)) return [];
+  return [...new Set(list.map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 500);
+}
+
 function readStore(userData) {
   try {
     const raw = JSON.parse(fs.readFileSync(storeFile(userData), "utf8"));
+    const rawList = Array.isArray(raw.campaigns) ? raw.campaigns : [];
+    const fromCampaigns = rawList.filter((c) => c && c.watched).map((c) => String(c.id));
+    const watched = cleanWatchedIds([...(Array.isArray(raw.watched) ? raw.watched : []), ...fromCampaigns]);
+    const watchSet = new Set(watched);
     return {
       updatedAt: raw.updatedAt || null,
-      campaigns: Array.isArray(raw.campaigns) ? raw.campaigns : [],
+      campaigns: rawList.map((c) => (c && watchSet.has(String(c.id)) !== Boolean(c.watched)
+        ? { ...c, watched: watchSet.has(String(c.id)) } : c)),
       history: raw.history && typeof raw.history === "object" ? raw.history : {},
       source: raw.source && typeof raw.source === "object" ? raw.source : {},
       changeLog: Array.isArray(raw.changeLog) ? raw.changeLog : [],
+      watched,
+      watchedUpdatedAt: raw.watchedUpdatedAt || null,
     };
   } catch {
-    return { updatedAt: null, campaigns: [], history: {}, source: {}, changeLog: [] };
+    return { updatedAt: null, campaigns: [], history: {}, source: {}, changeLog: [], watched: [], watchedUpdatedAt: null };
   }
 }
 
@@ -152,8 +164,11 @@ function compareRules(prev, next) {
 function writeStore(userData, store) {
   const file = storeFile(userData);
   if (!file || file === "campaigns.json") return;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(store, null, 2), "utf8");
+  const { atomicWriteJson } = require("./storage-safe");
+  if (store && Array.isArray(store.watched)) {
+    store.watched = cleanWatchedIds(store.watched);
+  }
+  atomicWriteJson(file, store, { backup: true, maxBackups: 10 });
 }
 
 /* Keşif sayfası her HTTP yanıtında initialResults içinde 2 sonuç sayfası
@@ -511,6 +526,7 @@ function normalizeCampaign(raw, previous, now = Date.now(), prevCampaign = null,
     referenceMaterials: Array.isArray(raw.referenceMaterials) ? raw.referenceMaterials : (prevCampaign?.referenceMaterials || []),
     active: submissionCount > 0 || daysLive < 7,
     favorite: Boolean(raw.favorite ?? prevCampaign?.favorite),
+    watched: Boolean(raw.watched ?? prevCampaign?.watched),
     sourceProvider: String(raw.sourceProvider || prevCampaign?.sourceProvider || "contentrewards"),
     sourceType: String(raw.sourceType || prevCampaign?.sourceType || "discover"),
     /* Kaynağın kendi arayüzündeki orijinal alanlar ve canlı durum. */
@@ -566,13 +582,14 @@ const DEFAULT_FILTERS = {
 };
 
 function scoreCampaign(c) {
-  const ratePart = clamp(c.ratePer1k / 3, 0, 1) * 22;
-  const viewsPart = c.viewsLeft !== null ? clamp(Math.log10(Math.max(1, c.viewsLeft)) / 8, 0, 1) * 18 : 0;
-  const burnPart = c.burn24h !== null
-    ? clamp(c.burn24h / 150, 0, 1) * 16
-    : clamp(c.burnRate / 300, 0, 1) * 10;
-  const competitionPart = clamp(Math.log10(Math.max(1, c.earningsLeftPerCreator)) / 3, 0, 1) * 18;
-  const longevityPart = c.burnRate > 0 ? clamp(c.daysLeft / 30, 0, 1) * 12 : 6;
+  const ratePart = clamp(num(c.ratePer1k, 0) / 3, 0, 1) * 22;
+  const viewsPart = c.viewsLeft !== null && c.viewsLeft !== undefined && Number.isFinite(Number(c.viewsLeft))
+    ? clamp(Math.log10(Math.max(1, Number(c.viewsLeft))) / 8, 0, 1) * 18 : 0;
+  const burnPart = c.burn24h !== null && c.burn24h !== undefined
+    ? clamp(num(c.burn24h, 0) / 150, 0, 1) * 16
+    : clamp(num(c.burnRate, 0) / 300, 0, 1) * 10;
+  const competitionPart = clamp(Math.log10(Math.max(1, num(c.earningsLeftPerCreator, 1))) / 3, 0, 1) * 18;
+  const longevityPart = num(c.burnRate, 0) > 0 ? clamp(num(c.daysLeft, 30) / 30, 0, 1) * 12 : 6;
   const bonus = (c.requiresApplication ? 0 : 3)
     + (c.isVerified ? 3 : 0)
     + (c.active ? 4 : 0);
@@ -599,7 +616,7 @@ function categoryLabels(source, selected) {
   return out;
 }
 
-function filterAndSort(campaigns, input = {}, source = {}) {
+function filterAndSort(campaigns, input = {}, source = {}, extra = {}) {
   const f = { ...DEFAULT_FILTERS, ...input };
   const q = String(f.search || "").trim().toLocaleLowerCase("tr-TR");
   const country = normalizeCountry(f.country);
@@ -634,6 +651,14 @@ function filterAndSort(campaigns, input = {}, source = {}) {
     return true;
   });
 
+  /* Dördüncü parametre: geçmiş haritası ({ id: [snap] }) veya { history, watchedIds, submissions } */
+  const extraOpts = extra && typeof extra === "object" ? extra : {};
+  const looksLikeHistory = extraOpts && !extraOpts.history && !extraOpts.watchedIds && !extraOpts.submissions
+    && Object.values(extraOpts).some((v) => Array.isArray(v));
+  const historyMap = looksLikeHistory ? extraOpts : (extraOpts.history || null);
+  const watchSet = Array.isArray(extraOpts.watchedIds) ? new Set(extraOpts.watchedIds.map(String)) : null;
+  const submissionsData = extraOpts.submissions || null;
+
   const score = new Map(list.map((c) => [c.id, scoreCampaign(c)]));
   const sorters = {
     score: (a, b) => score.get(b.id) - score.get(a.id),
@@ -645,7 +670,22 @@ function filterAndSort(campaigns, input = {}, source = {}) {
     fresh: (a, b) => Date.parse(b.firstSeenAt || 0) - Date.parse(a.firstSeenAt || 0) || b.launchedAtMs - a.launchedAtMs,
     source: (a, b) => (a.sourceRank ?? 1e9) - (b.sourceRank ?? 1e9),
   };
-  return list.sort(sorters[f.sort] || sorters.score).map((c) => ({ ...c, score: score.get(c.id) }));
+  return list.sort(sorters[f.sort] || sorters.score).map((c) => ({
+    ...c,
+    score: score.get(c.id),
+    watched: watchSet ? watchSet.has(String(c.id)) : Boolean(c.watched),
+    burnEstimate: computeBurnRate(historyMap ? historyMap[c.id] : null, c),
+    ...(submissionsData ? { userScore: scoreUserCampaignSafe(submissionsData, c) } : {}),
+  }));
+}
+
+function scoreUserCampaignSafe(submissionsData, campaign) {
+  try {
+    const { scoreUserCampaign } = require("./tracker");
+    return scoreUserCampaign(submissionsData, campaign);
+  } catch {
+    return null;
+  }
 }
 
 /* --------------------------------------------------------------- ağ işlemleri */
@@ -747,8 +787,16 @@ async function fetchCampaignDetail(id) {
       avatarUrl: cdnUrl(obj.organizationLogoSrc || obj.organizationLogoUrl),
       platforms: Array.isArray(obj.platforms) ? obj.platforms.map((p) => String(p).toLowerCase()) : [],
       status: String(obj.status || "active"),
+      isActive: obj.isActive !== undefined ? Boolean(obj.isActive) : undefined,
+      closedAt: obj.closedAt || null,
       requiresApplication: Boolean(obj.requiresApplication),
       budgetCents: num(obj.budgetCents, 0),
+      budgetTotalRaw: obj.budgetTotalRaw !== undefined ? num(obj.budgetTotalRaw) : undefined,
+      budgetSpentRaw: obj.budgetSpentRaw !== undefined ? num(obj.budgetSpentRaw)
+        : (obj.spentBudgetRaw !== undefined ? num(obj.spentBudgetRaw) : undefined),
+      availableBudgetRaw: obj.availableBudgetRaw !== undefined ? num(obj.availableBudgetRaw)
+        : (obj.remainingBudgetRaw !== undefined ? num(obj.remainingBudgetRaw) : undefined),
+      remainingBudgetCents: obj.remainingBudgetCents !== undefined ? num(obj.remainingBudgetCents) : undefined,
       cpmMinRateCents: num(obj.cpmMinRateCents, 0),
       cpmMaxRateCents: num(obj.cpmMaxRateCents, 0),
       minPayoutCents: minPayouts.length ? Math.min(...minPayouts) : num(obj.minPayoutCents, 0),
@@ -838,6 +886,8 @@ function refresh(userData, options = {}) {
     for (const [id, campaign] of [...prevById.entries()]) {
       if (seenIds.has(id) || campaign.sourceType === "ad-link") continue;
       if (String(campaign.sourceMode || "clipping") !== fetched.mode) continue;
+      /* İzlenen kampanyalar taranan sayfa penceresinin dışında kaldı diye kapanmış sayılmaz. */
+      if (campaign.watched) continue;
       if (campaign.liveStatus === "gone") {
         if (now - Date.parse(campaign.goneAt || campaign.updatedAt || 0) > 14 * 86400000) {
           prevById.delete(id);
@@ -891,7 +941,11 @@ function refresh(userData, options = {}) {
       removedIds: goneEntries.map((e) => e.id),
       source: store.source,
       changeLog: store.changeLog.slice(0, 200),
-      campaigns: filterAndSort(store.campaigns, options.filters, store.source),
+      watched: store.watched,
+      campaigns: filterAndSort(store.campaigns, options.filters, store.source, {
+        history: store.history,
+        watchedIds: store.watched,
+      }),
     };
   });
 }
@@ -995,58 +1049,455 @@ async function importInput(userData, text) {
   store.campaigns = [...prevById.values()].slice(0, 400);
   store.updatedAt = nowIso;
   writeStore(userData, store);
-  return { ok: true, count: raws.length, total: store.campaigns.length, campaigns: filterAndSort(store.campaigns, {}, store.source) };
+  return {
+    ok: true,
+    count: raws.length,
+    total: store.campaigns.length,
+    watched: store.watched,
+    campaigns: filterAndSort(store.campaigns, {}, store.source, {
+      history: store.history,
+      watchedIds: store.watched,
+    }),
+  };
 }
 
-/* Detay sayfasından gelen ödeme/kaynak bilgisini yerel kayda işler. */
-function mergeDetail(userData, id, detail) {
+/* --------------------------------------------------- izleme, diff, yanma hızı */
+
+function ruleTextOf(c) {
+  return String(c?.description || c?.brief || "");
+}
+
+function toDiffLines(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return [];
+  let lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (lines.length <= 1 && raw.length > 120) {
+    lines = raw.split(/(?<=[.!?;])\s+/u).map((s) => s.trim()).filter(Boolean);
+  }
+  return lines;
+}
+
+/* Satır bazlı LCS diff: ortak baş/son kırpılır, en fazla 200 satır döndürür. */
+function lcsRows(beforeLines, afterLines) {
+  let start = 0;
+  while (start < beforeLines.length && start < afterLines.length && beforeLines[start] === afterLines[start]) start++;
+  let endB = beforeLines.length;
+  let endA = afterLines.length;
+  while (endB > start && endA > start && beforeLines[endB - 1] === afterLines[endA - 1]) { endB--; endA--; }
+
+  const rows = [];
+  const pushSame = (text) => rows.push({ kind: "same", type: "same", left: text, right: text, before: text, after: text });
+  for (let i = 0; i < start; i++) pushSame(beforeLines[i]);
+
+  const a = beforeLines.slice(start, endB);
+  const b = afterLines.slice(start, endA);
+  const mid = [];
+  if (a.length * b.length <= 40000) {
+    const dp = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+    for (let i = a.length - 1; i >= 0; i--) {
+      for (let j = b.length - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < a.length || j < b.length) {
+      if (i < a.length && j < b.length && a[i] === b[j]) {
+        mid.push({ kind: "same", type: "same", left: a[i], right: a[i], before: a[i], after: a[i] });
+        i++; j++;
+      } else if (i < a.length && (j >= b.length || dp[i + 1][j] >= dp[i][j + 1])) {
+        mid.push({ kind: "del", type: "del", left: a[i], right: "", before: a[i], after: "" });
+        i++;
+      } else {
+        mid.push({ kind: "add", type: "add", left: "", right: b[j], before: "", after: b[j] });
+        j++;
+      }
+    }
+    /* Ardışık del+add çiftlerini yan yana değişiklik satırı olarak birleştir. */
+    for (let k = 0; k < mid.length; k++) {
+      const cur = mid[k];
+      const next = mid[k + 1];
+      if (cur.kind === "del" && next && next.kind === "add") {
+        rows.push({ kind: "change", type: "change", left: cur.left, right: next.right, before: cur.left, after: next.right });
+        k++;
+      } else {
+        rows.push(cur);
+      }
+    }
+  } else {
+    for (const line of a) mid.push({ kind: "del", type: "del", left: line, right: "", before: line, after: "" });
+    for (const line of b) mid.push({ kind: "add", type: "add", left: "", right: line, before: "", after: line });
+    rows.push(...mid);
+  }
+
+  for (let i = endB; i < beforeLines.length; i++) pushSame(beforeLines[i]);
+  if (rows.length > 200) {
+    const sliced = rows.slice(0, 199);
+    sliced.push({ kind: "more", type: "more", left: "…", right: "…", before: "…", after: `… (${rows.length - 199} satır daha)` });
+    return sliced;
+  }
+  return rows;
+}
+
+function isClosedStatus(c) {
+  const st = String(c?.status || "").toLowerCase();
+  return c?.liveStatus === "gone" || Boolean(c?.closedAt) || c?.isActive === false
+    || /closed|ended|completed|archived|finished|expired|kapandı|kapanan/.test(st);
+}
+
+function durationLabel(d) {
+  if (!d || typeof d !== "object") return "";
+  const min = d.min ?? d.minDuration ?? "";
+  const max = d.max ?? d.maxDuration ?? "";
+  return min !== "" || max !== "" ? `${min}-${max} sn` : "";
+}
+
+/* Eski/yeni kampanya kaydı arasındaki tam kural farkı ve değişim türleri. */
+function buildRuleDiff(prev, next) {
+  const beforeText = prev ? ruleTextOf(prev) : "";
+  const afterText = next ? ruleTextOf(next) : "";
+  const fields = [];
+  const pushField = (key, label, kind, before, after) => {
+    if (String(before ?? "") === String(after ?? "")) return;
+    fields.push({ key, label, kind, before: before ?? "", after: after ?? "" });
+  };
+
+  pushField("description", "Kural / brief metni", "rule", beforeText, afterText);
+  pushField("hashtags", "Hashtagler", "rule", (prev?.hashtags || []).join(" "), (next?.hashtags || []).join(" "));
+  pushField("duration", "Süre aralığı", "rule", durationLabel(prev?.duration), durationLabel(next?.duration));
+
+  const prevRate = prev ? num(prev.ratePer1k, 0) : 0;
+  const nextRate = next ? num(next.ratePer1k, 0) : 0;
+  const normRateLabel = (c, r) => {
+    const raw = String(c?.rateLabel || "").trim();
+    if (raw && raw !== "—" && !/^\$0(?:\.0+)?\/1K$/i.test(raw)) return raw;
+    return r > 0 ? `$${r}/1K` : "—";
+  };
+  if (prev && next && (prevRate !== nextRate || normRateLabel(prev, prevRate) !== normRateLabel(next, nextRate))) {
+    fields.push({
+      key: "ratePer1k", label: "CPM oranı", kind: "rate",
+      before: normRateLabel(prev, prevRate),
+      after: normRateLabel(next, nextRate),
+    });
+  }
+
+  const prevLeft = num(prev?.budgetLeft, 0);
+  const nextLeft = num(next?.budgetLeft, 0);
+  if (prev && next && Math.abs(nextLeft - prevLeft) >= 1) {
+    fields.push({
+      key: "budgetLeft", label: "Kalan bütçe", kind: "budget",
+      before: `$${Math.round(prevLeft).toLocaleString("en-US")}`,
+      after: `$${Math.round(nextLeft).toLocaleString("en-US")}`,
+    });
+  }
+
+  pushField("minPayout", "Minimum ödeme", "rule", prev?.minPayout ?? "", next?.minPayout ?? "");
+  pushField("maxPayout", "Maksimum ödeme", "rule", prev?.maxPayout ?? "", next?.maxPayout ?? "");
+  pushField("requiresApplication", "Başvuru şartı", "rule",
+    prev ? (prev.requiresApplication ? "Gerekli" : "Gerekmez") : "",
+    next ? (next.requiresApplication ? "Gerekli" : "Gerekmez") : "");
+
+  const wasClosed = prev ? isClosedStatus(prev) : false;
+  const nowClosed = next ? isClosedStatus(next) : false;
+  if (prev && next && (wasClosed !== nowClosed || String(prev.status || "") !== String(next.status || ""))) {
+    fields.push({
+      key: "status", label: "Kampanya durumu", kind: nowClosed ? "closed" : "rule",
+      before: wasClosed ? "Kapanan / kaldırılan" : (prev.status || "Aktif"),
+      after: nowClosed ? "Kapanan / kaldırılan" : (next.status || "Aktif"),
+    });
+  }
+
+  const changeKinds = [...new Set(fields.map((f) => f.kind))];
+  return {
+    beforeText,
+    afterText,
+    fields,
+    changeKinds,
+    changed: fields.length > 0,
+    rows: lcsRows(toDiffLines(beforeText), toDiffLines(afterText)),
+  };
+}
+
+function fmtNum(n) {
+  return String(n).replace(".", ",");
+}
+
+/* Geçmiş anlık görüntülerden günlük bütçe yanma hızı ve "bu hızla ~X günde biter". */
+function computeBurnRate(historyList, campaign = {}) {
+  const list = (Array.isArray(historyList) ? historyList : [])
+    .map((s) => ({ ts: Date.parse(s?.ts || ""), spent: Number(s?.spent), left: Number(s?.budgetLeft) }))
+    .filter((s) => Number.isFinite(s.ts) && Number.isFinite(s.spent))
+    .sort((a, b) => a.ts - b.ts);
+
+  let dailyBurn = 0;
+  let source = "none";
+  let confidence = 0;
+  let hoursObserved = 0;
+
+  if (list.length >= 2) {
+    const lastTs = list[list.length - 1].ts;
+    const recent = list.filter((p) => p.ts >= lastTs - 7 * 86400000);
+    const use = recent.length >= 2 ? recent : list.slice(-2);
+    const spanMs = use[use.length - 1].ts - use[0].ts;
+    hoursObserved = Math.max(0, spanMs / 3600000);
+    if (hoursObserved >= 0.5) {
+      let delta = 0;
+      for (let i = 1; i < use.length; i++) {
+        const d = use[i].spent - use[i - 1].spent;
+        if (d > 0) delta += d;
+      }
+      if (delta > 0) {
+        dailyBurn = delta / (hoursObserved / 24);
+        source = "history";
+        confidence = Math.round(clamp(hoursObserved / 72, 0.2, 0.95) * 100) / 100;
+      }
+    }
+  }
+
+  if (!dailyBurn && num(campaign?.burnRate, 0) > 0) {
+    dailyBurn = num(campaign.burnRate, 0);
+    source = "lifetime";
+    confidence = 0.35;
+    hoursObserved = Math.max(0, num(campaign.daysLive, 1)) * 24;
+  }
+
+  const budgetLeft = Math.max(0, num(campaign?.budgetLeft, 0));
+  const daysLeft = dailyBurn > 0 && budgetLeft > 0 ? budgetLeft / dailyBurn : (dailyBurn > 0 ? 0 : null);
+  let label = "Yanma hızı için henüz veri yok";
+  if (daysLeft !== null && Number.isFinite(daysLeft)) {
+    const rounded = daysLeft >= 99 ? Math.round(daysLeft) : Math.round(daysLeft * 10) / 10;
+    label = `bu hızla ~${fmtNum(rounded)} günde biter`;
+  }
+  return { dailyBurn, daysLeft, source, confidence, hoursObserved, label };
+}
+
+function setWatched(userData, id, value) {
   const store = readStore(userData);
-  const idx = store.campaigns.findIndex((c) => c.id === id);
-  if (idx < 0 || !detail) return store.campaigns[idx] || null;
-  const c = store.campaigns[idx];
-  const rate = num(detail.rateCents, 0) / 100 || c.ratePer1k;
+  const ids = Array.isArray(id) ? id.map((x) => String(x || "").trim()).filter(Boolean) : [String(id || "").trim()];
+  const cleanIds = ids.filter(Boolean);
+  if (!cleanIds.length) return { ok: false, message: "Kampanya kimliği bulunamadı." };
+  const current = new Set(store.watched || []);
+  for (const one of cleanIds) {
+    if (value === undefined ? !current.has(one) : Boolean(value)) current.add(one);
+    else current.delete(one);
+  }
+  store.watched = [...current].slice(0, 500);
+  store.watchedUpdatedAt = new Date().toISOString();
+  const watchSet = new Set(store.watched);
+  store.campaigns = store.campaigns.map((c) => (watchSet.has(String(c.id)) !== Boolean(c.watched) ? { ...c, watched: watchSet.has(String(c.id)) } : c));
+  writeStore(userData, store);
+  const single = !Array.isArray(id) ? cleanIds[0] : "";
+  return {
+    ok: true,
+    id: single,
+    watched: single ? watchSet.has(single) : undefined,
+    watchedIds: store.watched,
+    watchedCount: store.watched.length,
+    campaigns: filterAndSort(store.campaigns, {}, store.source, {
+      history: store.history,
+      watchedIds: store.watched,
+    }),
+  };
+}
+
+/* Detay sayfasından gelen ödeme/kaynak bilgisini store nesnesine işler (yazma çağıranın). */
+function mergeDetailInStore(store, id, detail, nowIso = new Date().toISOString()) {
+  const key = String(id || detail?.id || "").trim();
+  const idx = store.campaigns.findIndex((c) => String(c.id) === key);
+  if (idx < 0 && !detail) return { campaign: null, diff: null, changed: false };
+  if (!detail) return { campaign: store.campaigns[idx], diff: null, changed: false };
+
+  const prev = idx >= 0 ? store.campaigns[idx] : null;
+  const c = prev || { id: key, title: detail.title || "Kampanya", url: `${CAMPAIGN_URL}${key}`, hashtags: [], platforms: [], chartPoints: [] };
+  const rate = num(detail.rateCents, 0) / 100 || num(detail.ratePer1k, 0) || c.ratePer1k || 0;
   const minPayout = num(detail.minPayoutCents, 0) / 100 || c.minPayout;
   const maxPayout = num(detail.maxPayoutCents, 0) / 100 || c.maxPayout;
-  const chart = chartBurn(detail.chartPoints, rate || c.ratePer1k);
+  const chart = chartBurn(detail.chartPoints || c.chartPoints, rate || c.ratePer1k);
+
+  const budgetTotal = detail.budgetTotalRaw !== undefined
+    ? num(detail.budgetTotalRaw, c.budgetTotal || 0)
+    : (num(detail.budgetCents, 0) / 100 || num(c.budgetTotal, 0));
+  const budgetSpent = detail.budgetSpentRaw !== undefined
+    ? num(detail.budgetSpentRaw, c.budgetSpent || 0)
+    : num(c.budgetSpent, 0);
+  let budgetLeft = c.budgetLeft ?? 0;
+  if (detail.availableBudgetRaw !== undefined) budgetLeft = num(detail.availableBudgetRaw, budgetLeft);
+  else if (detail.remainingBudgetCents !== undefined) budgetLeft = num(detail.remainingBudgetCents, 0) / 100;
+  else if (detail.budgetLeftRaw !== undefined) budgetLeft = num(detail.budgetLeftRaw, budgetLeft);
+  else if (detail.budgetSpentRaw !== undefined) budgetLeft = Math.max(0, budgetTotal - budgetSpent);
+
+  const st = String(detail.status || c.status || "active");
+  const closed = Boolean(detail.closedAt) || detail.isActive === false
+    || /closed|ended|completed|archived|finished|expired|kapandı|kapanan/.test(st.toLowerCase())
+    || (detail.status === undefined && detail.liveStatus === "gone");
+
   const next = {
     ...c,
-    url: detail.url || c.url,
-    submitUrl: detail.url || c.submitUrl || c.url,
-    brand: detail.brand || c.brand,
-    organization: detail.organization || c.organization,
-    organizationName: detail.organizationName || c.organizationName || c.brand,
-    organizationId: detail.organizationId || c.organizationId,
-    organizationUrl: detail.organizationUrl || c.organizationUrl,
+    id: key,
+    url: detail.url || c.url || `${CAMPAIGN_URL}${key}`,
+    submitUrl: detail.url || c.submitUrl || c.url || `${CAMPAIGN_URL}${key}`,
+    title: String(detail.title || c.title || "Kampanya"),
+    brand: detail.brand || c.brand || "",
+    organization: detail.organization || c.organization || "",
+    organizationName: detail.organizationName || c.organizationName || c.brand || "",
+    organizationId: detail.organizationId || c.organizationId || "",
+    organizationUrl: detail.organizationUrl || c.organizationUrl || "",
     isVerified: Boolean(c.isVerified || detail.isVerified),
-    thumbnail: detail.bannerUrl || c.thumbnail,
-    avatar: detail.avatarUrl || c.avatar,
-    platforms: (detail.platforms || []).length ? detail.platforms : c.platforms,
-    status: detail.status || c.status,
+    thumbnail: detail.bannerUrl || detail.thumbnail || c.thumbnail || "",
+    avatar: detail.avatarUrl || detail.avatar || c.avatar || "",
+    platforms: (detail.platforms || []).length ? detail.platforms : (c.platforms || []),
+    status: st,
     requiresApplication: Boolean(detail.requiresApplication ?? c.requiresApplication),
-    payouts: (detail.payouts || []).length ? detail.payouts : c.payouts,
-    description: String(detail.description || c.description).slice(0, 6000),
-    ratePer1k: rate || c.ratePer1k,
-    rateLabel: rate > 0 ? `$${rate}/1K` : c.rateLabel,
+    payouts: (detail.payouts || []).length ? detail.payouts : (c.payouts || []),
+    description: String(detail.description !== undefined ? detail.description : (c.description || "")).slice(0, 8000),
+    ratePer1k: rate,
+    rateLabel: rate > 0 ? `$${rate}/1K` : (c.rateLabel || "—"),
+    budgetTotal,
+    budgetSpent,
+    budgetLeft: Math.max(0, budgetLeft),
     minPayout: minPayout || null,
     maxPayout: maxPayout || null,
-    minViewsToPayout: rate > 0 && minPayout > 0 ? (minPayout / rate) * 1000 : c.minViewsToPayout,
-    burn24h: chart.burn24h !== null ? chart.burn24h : c.burn24h,
-    burnAcceleration: chart.burnAcceleration !== null ? chart.burnAcceleration : c.burnAcceleration,
-    chartPoints: (detail.chartPoints || []).slice(-14),
-    sourceLinks: (detail.sourceLinks || []).length ? detail.sourceLinks : c.sourceLinks,
-    audience: parseAudience(detail.description || c.description) || c.audience,
-    duration: parseDurationRange(detail.description || c.description) || c.duration,
-    hashtags: parseHashtags(detail.description || c.description).length
-      ? parseHashtags(detail.description || c.description) : c.hashtags,
+    minViewsToPayout: rate > 0 && minPayout > 0 ? (minPayout / rate) * 1000 : (c.minViewsToPayout ?? null),
+    burn24h: chart.burn24h !== null ? chart.burn24h : (c.burn24h ?? null),
+    burnAcceleration: chart.burnAcceleration !== null ? chart.burnAcceleration : (c.burnAcceleration ?? null),
+    chartPoints: (detail.chartPoints || c.chartPoints || []).slice(-14),
+    sourceLinks: (detail.sourceLinks || []).length ? detail.sourceLinks : (c.sourceLinks || []),
+    audience: parseAudience(detail.description || c.description || "") || c.audience || null,
+    duration: parseDurationRange(detail.description || c.description || "") || c.duration || null,
+    hashtags: parseHashtags(detail.description || c.description || "").length
+      ? parseHashtags(detail.description || c.description || "") : (c.hashtags || []),
+    favorite: Boolean(c.favorite),
+    watched: Boolean(c.watched || (store.watched || []).map(String).includes(key)),
+    liveStatus: closed ? "gone" : "live",
+    goneAt: closed ? (c.goneAt || nowIso) : null,
+    firstSeenAt: c.firstSeenAt || nowIso,
+    updatedAt: nowIso,
   };
   next.score = scoreCampaign(next);
-  store.campaigns[idx] = next;
+  next.burnRate = c.burnRate || 0;
+  const diff = prev ? buildRuleDiff(prev, next) : buildRuleDiff({ ...next, description: "", hashtags: [], ratePer1k: 0, budgetLeft: 0 }, next);
+  next.changedKeys = diff.fields.map((f) => f.label);
+  next.burnEstimate = computeBurnRate(store.history?.[key], next);
+
+  if (idx >= 0) store.campaigns[idx] = next;
+  else store.campaigns.unshift(next);
+  return { campaign: next, diff, changed: diff.fields.length > 0 };
+}
+
+function mergeDetail(userData, id, detail) {
+  const store = readStore(userData);
+  const { campaign } = mergeDetailInStore(store, id, detail);
+  if (!campaign) return store.campaigns.find((c) => String(c.id) === String(id)) || null;
+  appendSnapshot(store.history, campaign, new Date().toISOString());
+  store.updatedAt = new Date().toISOString();
   writeStore(userData, store);
-  return next;
+  return campaign;
+}
+
+/* YALNIZCA kullanıcının "İzle" dediği kampanyaların herkese açık detay sayfasını okur.
+   Otomatik zamanlayıcı içermez; yalnızca kullanıcı butonuna tıklayınca çağrılır. */
+async function checkWatchedDetails(userData, options = {}) {
+  const opts = options || {};
+  const store = readStore(userData);
+  const watchedIds = cleanWatchedIds(store.watched);
+  const fetcher = opts.fetcher || fetchCampaignDetail;
+  const delayMs = Math.max(0, num(opts.delayMs, 250));
+  const changes = [];
+  const failures = [];
+  let checked = 0;
+  const nowIso = new Date().toISOString();
+
+  for (let i = 0; i < watchedIds.length; i += 1) {
+    if (opts.signal?.aborted) break;
+    if (i > 0 && delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+    const id = watchedIds[i];
+    try {
+      const rawRes = await fetcher(id);
+      if (!rawRes || rawRes.ok === false) {
+        failures.push({ id, message: String(rawRes?.message || "Detay sayfası okunamadı.") });
+        continue;
+      }
+      const detail = rawRes.detail && typeof rawRes.detail === "object" ? rawRes.detail : rawRes;
+      if (!detail || typeof detail !== "object") {
+        failures.push({ id, message: "Detay verisi boş döndü." });
+        continue;
+      }
+      const { campaign, diff, changed } = mergeDetailInStore(store, id, { ...detail, id: detail.id || id }, nowIso);
+      appendSnapshot(store.history, campaign, nowIso);
+      checked += 1;
+      if (changed && diff) {
+        const entry = {
+          id,
+          title: campaign.title,
+          changeKinds: diff.changeKinds,
+          keys: diff.fields.map((f) => f.label),
+          fields: diff.fields,
+          before: diff.beforeText,
+          after: diff.afterText,
+          beforeText: diff.beforeText,
+          afterText: diff.afterText,
+          rows: diff.rows,
+          diff,
+          at: nowIso,
+        };
+        changes.push(entry);
+        store.changeLog = [{
+          at: nowIso,
+          kind: diff.changeKinds.includes("closed") ? "gone" : "changed",
+          id,
+          title: campaign.title,
+          keys: entry.keys,
+          changeKinds: diff.changeKinds,
+          watched: true,
+          beforeText: diff.beforeText.slice(0, 4000),
+          afterText: diff.afterText.slice(0, 4000),
+          rows: diff.rows.slice(0, 80),
+        }, ...(store.changeLog || [])].slice(0, 600);
+      }
+    } catch (error) {
+      failures.push({ id, message: error.message || String(error) });
+    }
+  }
+
+  if (watchedIds.length) {
+    store.updatedAt = new Date().toISOString();
+    store.watched = watchedIds;
+    writeStore(userData, store);
+  }
+
+  return {
+    ok: true,
+    checked,
+    requested: watchedIds.length,
+    changedCount: changes.length,
+    closedCount: changes.filter((c) => c.changeKinds.includes("closed")).length,
+    changes,
+    failures,
+    watchedIds: store.watched,
+    watched: store.watched,
+    updatedAt: store.updatedAt,
+    changeLog: (store.changeLog || []).slice(0, 200),
+    source: store.source || {},
+    campaigns: filterAndSort(store.campaigns, {}, store.source, {
+      history: store.history,
+      watchedIds: store.watched,
+      submissions: opts.submissions || null,
+    }),
+  };
 }
 
 function clear(userData) {
-  writeStore(userData, { updatedAt: null, campaigns: [], history: {}, source: {}, changeLog: [] });
+  const prev = readStore(userData);
+  const watchedSet = new Set(prev.watched || []);
+  writeStore(userData, {
+    updatedAt: null,
+    campaigns: prev.campaigns.filter((c) => watchedSet.has(String(c.id))).map((c) => ({ ...c, watched: true })),
+    history: {},
+    source: {},
+    changeLog: [],
+    watched: prev.watched || [],
+    watchedUpdatedAt: prev.watchedUpdatedAt || null,
+  });
   return { ok: true };
 }
 
@@ -1108,6 +1559,11 @@ module.exports = {
   settingsPatch,
   extractSourceLinks,
   mergeDetail,
+  mergeDetailInStore,
+  setWatched,
+  buildRuleDiff,
+  computeBurnRate,
+  checkWatchedDetails,
   clear,
   money,
   compact,

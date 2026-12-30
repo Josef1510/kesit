@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, protocol, clipboard } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, protocol, clipboard, Notification } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -13,7 +13,10 @@ const campaigns = require("./lib/campaigns");
 const adLinks = require("./lib/ad-link");
 const submissions = require("./lib/submissions");
 const dataStore = require("./lib/data");
-const { rulesFromSettings, applyCampaignRules, checkClipRules, buildCaptionPackage, buildCaptionVariants } = require("./lib/campaign-rules");
+const { rulesFromSettings, applyCampaignRules, checkClipRules, fixClipMetadata, planShieldFix, buildCaptionPackage, buildCaptionVariants } = require("./lib/campaign-rules");
+const { atomicWriteJson } = require("./lib/storage-safe");
+const cleanup = require("./lib/cleanup");
+const tracker = require("./lib/tracker");
 
 const isDev = !!process.env.KESIT_DEV;
 let win = null;
@@ -57,6 +60,12 @@ const DEFAULT_SETTINGS = {
   campaignBrief: "",
   campaignKeywords: "",
   campaignHashtags: "",
+  safeZone: true,
+  safeZoneShiftCaptions: true,
+  shieldOverlayCta: true,
+  overlayCta: "",
+  notifyOnCampaignChange: true,
+  cleanupMinSilence: 0.8,
   // Yerel, ücretsiz ve sınırsız AI metadata ajanı (Ollama)
   metaAgentEnabled: true,
   metaAgentProvider: "ollama",
@@ -118,7 +127,7 @@ function readLibrary() {
 
 function writeLibrary(list) {
   fs.mkdirSync(path.dirname(libraryFile()), { recursive: true });
-  fs.writeFileSync(libraryFile(), JSON.stringify(list.slice(0, 120), null, 2), "utf8");
+  atomicWriteJson(libraryFile(), list.slice(0, 120), { backup: true, maxBackups: 10 });
 }
 
 function addToLibrary(entry) {
@@ -141,7 +150,7 @@ function writeSettings(next) {
   /* Arayüz daima tam ayar setini gönderir; bilinmeyen/eski anahtarlar dosyada kalmaz. */
   const merged = { ...DEFAULT_SETTINGS, ...next };
   fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
-  fs.writeFileSync(settingsFile(), JSON.stringify(merged, null, 2), "utf8");
+  atomicWriteJson(settingsFile(), merged, { backup: true, maxBackups: 10 });
   return merged;
 }
 
@@ -790,7 +799,7 @@ ipcMain.handle("project:demo", async () => {
       const target = JSON.parse(fs.readFileSync(targetJson, "utf8"));
       if (!Array.isArray(target.analysis?.scenes) && Array.isArray(sourceJson.analysis?.scenes)) {
         target.analysis = { ...(target.analysis || {}), ...sourceJson.analysis };
-        fs.writeFileSync(targetJson, JSON.stringify(target, null, 2), "utf8");
+        atomicWriteJson(targetJson, target);
       }
     }
     return { ok: true, dir };
@@ -799,42 +808,71 @@ ipcMain.handle("project:demo", async () => {
   }
 });
 
+function mapProjectClip(dir, clip) {
+  const clipsDir = path.join(dir, "klipler");
+  const fileName = clip.file || `klip-${String(clip.index).padStart(2, "0")}.mp4`;
+  const output = path.join(clipsDir, fileName);
+  const thumb = path.join(clipsDir, fileName.replace(/\.mp4$/i, ".jpg"));
+  return {
+    index: clip.index,
+    start: clip.start,
+    end: clip.end,
+    duration: clip.duration,
+    score: clip.score,
+    agentScores: clip.agentScores || {},
+    wps: clip.wps || 0,
+    text: clip.text || "",
+    title: clip.title,
+    description: clip.description || "",
+    hashtags: clip.hashtags || [],
+    tags: clip.tags || [],
+    campaignRuleCheck: clip.campaignRuleCheck || null,
+    altTitles: clip.altTitles || [],
+    reasons: clip.reasons || [],
+    output,
+    file: fileName,
+    thumb: fs.existsSync(thumb) ? thumb : null,
+    subtitle: clip.srt && fs.existsSync(path.join(clipsDir, clip.srt)) ? path.join(clipsDir, clip.srt) : null,
+    words: Array.isArray(clip.words) ? clip.words : [],
+    sentences: Array.isArray(clip.sentences) ? clip.sentences : [],
+    removedWords: Array.isArray(clip.removedWords) ? clip.removedWords : [],
+    srt: clip.srt || null,
+    thumbMeta: clip.thumbMeta || null,
+    segments: Array.isArray(clip.segments) ? clip.segments : [],
+    preserveSegmentOrder: Boolean(clip.preserveSegmentOrder),
+    speed: Number(clip.speed) || 1,
+    captions: clip.captions !== false,
+    captionTiming: Number(clip.captionTiming) || 0,
+    coverTime: Number.isFinite(Number(clip.coverTime)) ? Number(clip.coverTime) : null,
+    coverTitle: Boolean(clip.coverTitle),
+    coverTitleText: clip.coverTitleText || "",
+    width: clip.width || null,
+    height: clip.height || null,
+    aspect: clip.aspect || "",
+    watermark: Boolean(clip.watermark),
+    music: Boolean(clip.music),
+    logoApplied: Boolean(clip.logoApplied || clip.watermark),
+    musicApplied: Boolean(clip.musicApplied || clip.music),
+    watermarkApplied: Boolean(clip.watermarkApplied),
+    normalizedAudio: Boolean(clip.normalizedAudio),
+    overlayCta: clip.overlayCta || "",
+    ctaApplied: clip.ctaApplied !== false,
+    safeZone: Boolean(clip.safeZone),
+    safeZoneShiftCaptions: clip.safeZoneShiftCaptions !== false,
+    logoFile: clip.logoFile || "",
+    musicFile: clip.musicFile || "",
+    cleanupMeta: clip.cleanupMeta || null,
+    edited: Boolean(clip.edited),
+    sizeBytes: fs.existsSync(output) ? fs.statSync(output).size : (Number(clip.sizeBytes) || 0),
+  };
+}
+
 ipcMain.handle("project:load", async (_e, dir) => {
   try {
     let summary = JSON.parse(fs.readFileSync(path.join(dir, "proje.json"), "utf8"));
     // Demo proje: kaynak yolu göreli/yer tutucu ise paket içi örnek videoya yönlendir.
     summary = resolveDemoSource(summary);
-    const clipsDir = path.join(dir, "klipler");
-    const clips = (summary.clips || []).map((clip) => {
-      const output = path.join(clipsDir, clip.file);
-      const thumb = path.join(clipsDir, clip.file.replace(/\.mp4$/i, ".jpg"));
-      return {
-        index: clip.index,
-        start: clip.start,
-        end: clip.end,
-        duration: clip.duration,
-        score: clip.score,
-        agentScores: clip.agentScores || {},
-        wps: clip.wps || 0,
-        title: clip.title,
-        description: clip.description || "",
-        hashtags: clip.hashtags || [],
-        tags: clip.tags || [],
-        campaignRuleCheck: clip.campaignRuleCheck || null,
-        altTitles: clip.altTitles || [],
-        reasons: clip.reasons || [],
-        output,
-        thumb: fs.existsSync(thumb) ? thumb : null,
-        subtitle: clip.srt && fs.existsSync(path.join(clipsDir, clip.srt)) ? path.join(clipsDir, clip.srt) : null,
-        words: Array.isArray(clip.words) ? clip.words : [],
-        sentences: Array.isArray(clip.sentences) ? clip.sentences : [],
-        captions: clip.captions !== false,
-        captionTiming: Number(clip.captionTiming) || 0,
-        coverTime: Number.isFinite(Number(clip.coverTime)) ? Number(clip.coverTime) : null,
-        edited: Boolean(clip.edited),
-        sizeBytes: fs.existsSync(output) ? fs.statSync(output).size : 0,
-      };
-    });
+    const clips = (summary.clips || []).map((clip) => mapProjectClip(dir, clip));
     return {
       ok: true,
       clips,
@@ -890,103 +928,293 @@ ipcMain.handle("project:rules", async (_e, dir) => {
   }
 });
 
-/* Kampanya kuralı ihlallerini tek tıkla düzelt: eksik başlık/açıklama/hashtag/etiket
-   yeniden üretilir; süre aralığı dışındaki klipler gerekiyorsa kural aralığına kırpılır. */
+/* Reddetme Kalkanı 2.0 — "Kurallara uygun düzelt":
+   Metin/hashtag/mention/CTA onarımı (fixClipMetadata) + gerektiğinde süre kırpma,
+   en-boy yeniden çerçeveleme, CTA/logo bindirme, güvenli alan ve -14 LUFS ses
+   normalizasyonu (planShieldFix + rerenderClip). Video gerekmiyorsa sadece metin yazılır. */
 ipcMain.handle("project:fixRules", async (_e, dir, index = null) => {
   try {
     const summaryPath = path.join(dir || "", "proje.json");
-    if (!fs.existsSync(summaryPath)) return { ok: false, message: "Proje klasörü bulunamadı." };
-    let summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
-    if (!Array.isArray(summary.clips) || !summary.clips.length) {
+    if (!dir || !fs.existsSync(summaryPath)) return { ok: false, message: "Proje klasörü bulunamadı." };
+    const initial = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    if (!Array.isArray(initial.clips) || !initial.clips.length) {
       return { ok: false, message: "Bu projede klip yok." };
     }
-    const rules = rulesFromSettings({ ...(summary.settings || {}), campaignEnabled: true }, {
-      ...(summary.campaignInfo || {}),
-      ...(summary.campaign || {}),
-    });
-    if (!rules.enabled) return { ok: false, message: "Bu proje kampanya modunda değil." };
 
-    const target = (index === null || index === undefined)
-      ? summary.clips.filter((c) => !c.campaignRuleCheck?.ok || !checkClipRules(c, rules).ok)
-      : summary.clips.filter((c) => Number(c.index) === Number(index));
-    if (!target.length) return { ok: true, fixed: 0, clips: [], message: "Düzeltilecek kural ihlali yok." };
+    const settings = readSettings();
+    const hasCampaign = Boolean(initial.campaign?.enabled || initial.settings?.campaignEnabled);
+    const rules = rulesFromSettings({
+      ...(initial.settings || {}),
+      ...(hasCampaign ? settings : {}),
+      campaignEnabled: true,
+      campaignBrief: (hasCampaign && settings.campaignBrief) || initial.settings?.campaignBrief
+        || initial.campaign?.description || initial.campaignInfo?.description || settings.campaignBrief || "",
+    }, { ...(initial.campaignInfo || {}), ...(initial.campaign || {}) });
+    rules.enabled = true;
 
-    const durationNotes = new Map();
-    for (const clip of target) {
-      const dur = Number(clip.duration ?? ((Number(clip.end) || 0) - (Number(clip.start) || 0)));
-      if (rules.duration && (dur < rules.duration.min - 2 || dur > rules.duration.max + 2)) {
-        const maxLen = Math.min(rules.duration.max - 0.5, (Number(summary.source?.duration) || Number(clip.end)) - Number(clip.start));
-        const minLen = Math.max(5, rules.duration.min + 0.5);
-        if (maxLen >= minLen) {
-          const newDur = Math.max(minLen, Math.min(maxLen, dur));
-          try {
-            const res = await rerenderClip({
-              projectDir: dir,
-              clipIndex: clip.index,
-              edit: { end: Number((Number(clip.start) + newDur).toFixed(2)) },
-            });
-            if (!res.ok) durationNotes.set(clip.index, `Süre kırpılamadı: ${res.message || "bilinmeyen hata"}`);
-          } catch (error) {
-            durationNotes.set(clip.index, `Süre kırpılamadı: ${error.message || String(error)}`);
+    const single = index !== null && index !== undefined && index !== "";
+    const targetIndexes = single
+      ? initial.clips.filter((c) => Number(c.index) === Number(index)).map((c) => Number(c.index))
+      : initial.clips.filter((c) => checkClipRules(c, rules).verdict !== "pass").map((c) => Number(c.index));
+
+    if (!targetIndexes.length) {
+      const clips = initial.clips.map((c) => mapProjectClip(dir, c));
+      const passCount = clips.filter((c) => c.campaignRuleCheck?.verdict === "pass" || (!c.campaignRuleCheck && checkClipRules(c, rules).verdict === "pass")).length;
+      return {
+        ok: true,
+        fixed: 0,
+        okCount: clips.filter((c) => c.campaignRuleCheck?.ok).length,
+        passCount,
+        clips,
+        failures: [],
+        message: single ? "Bu klip zaten kuralları geçiyor." : "Düzeltilecek kural ihlali yok; klipler Geçti durumunda.",
+      };
+    }
+
+    const send = (payload) => { if (win && !win.isDestroyed()) win.webContents.send("pipeline:event", payload); };
+    let fixed = 0;
+    const failures = [];
+
+    for (const clipIndex of targetIndexes) {
+      try {
+        const current = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+        const pos = current.clips.findIndex((c) => Number(c.index) === Number(clipIndex));
+        if (pos < 0) continue;
+        const clip = current.clips[pos];
+        const plan = planShieldFix(clip, rules, {
+          ...settings,
+          sourceDuration: Number(current.source?.duration) || 0,
+        });
+
+        if (plan.renderNeeded) {
+          const res = await rerenderClip({
+            projectDir: dir,
+            clipIndex: clip.index,
+            emit: send,
+            edit: {
+              ...(plan.durationEdit || {}),
+              ...plan.edit,
+              ...plan.metadata,
+              preserveMeta: true,
+              refreshRules: true,
+              rulesOverride: rules,
+            },
+          });
+          if (!res?.ok) throw new Error(res?.message || "Klip yeniden render edilemedi.");
+          /* Son kontrolü kesin kurallarla yeniden yaz (logo/müzik dosyası yoksa kalan not korunur). */
+          const after = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+          const afterPos = after.clips.findIndex((c) => Number(c.index) === Number(clipIndex));
+          if (afterPos >= 0) {
+            after.clips[afterPos].campaignRuleCheck = checkClipRules(after.clips[afterPos], rules);
+            after.clips[afterPos].shieldFixNotes = plan.notes || [];
+            after.updatedAt = new Date().toISOString();
+            atomicWriteJson(summaryPath, after);
           }
         } else {
-          durationNotes.set(clip.index, "Kaynak süresi kural aralığına uymuyor.");
+          const target = current.clips[pos];
+          Object.assign(target, plan.metadata);
+          target.campaignRuleCheck = checkClipRules(target, rules);
+          target.shieldFixNotes = plan.notes || [];
+          current.updatedAt = new Date().toISOString();
+          atomicWriteJson(summaryPath, current);
         }
+        fixed += 1;
+      } catch (error) {
+        failures.push({ index: clipIndex, message: String(error?.message || error) });
+        /* Render başarısız olsa bile metin onarımını kaybetme. */
+        try {
+          const current = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+          const pos = current.clips.findIndex((c) => Number(c.index) === Number(clipIndex));
+          if (pos >= 0) {
+            const meta = fixClipMetadata({ ...current.clips[pos] }, rules);
+            Object.assign(current.clips[pos], {
+              title: meta.title,
+              description: meta.description,
+              hashtags: meta.hashtags,
+              tags: meta.tags,
+              campaignRuleCheck: checkClipRules({ ...current.clips[pos], ...meta }, rules),
+            });
+            current.updatedAt = new Date().toISOString();
+            atomicWriteJson(summaryPath, current);
+          }
+        } catch { /* proje dosyası yazılamadı */ }
       }
     }
 
-    summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
-    const targetIndexes = new Set(target.map((c) => Number(c.index)));
-    for (const clip of summary.clips) {
-      if (!targetIndexes.has(Number(clip.index))) continue;
-      applyCampaignRules(clip, rules);
-      const extra = durationNotes.get(Number(clip.index));
-      if (extra) {
-        clip.campaignRuleCheck.notes = [...(clip.campaignRuleCheck.notes || []), extra];
-        clip.campaignRuleCheck.ok = clip.campaignRuleCheck.notes.length === 0;
-      }
-    }
-    summary.updatedAt = new Date().toISOString();
-    fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
-
-    const clipsDir = path.join(dir, "klipler");
-    const clips = summary.clips.map((clip) => {
-      const output = path.join(clipsDir, clip.file);
-      const thumb = path.join(clipsDir, clip.file.replace(/\.mp4$/i, ".jpg"));
-      return {
-        index: clip.index,
-        start: clip.start,
-        end: clip.end,
-        duration: clip.duration,
-        score: clip.score,
-        agentScores: clip.agentScores || {},
-        wps: clip.wps || 0,
-        title: clip.title,
-        description: clip.description || "",
-        hashtags: clip.hashtags || [],
-        tags: clip.tags || [],
-        campaignRuleCheck: clip.campaignRuleCheck || null,
-        altTitles: clip.altTitles || [],
-        reasons: clip.reasons || [],
-        output,
-        thumb: fs.existsSync(thumb) ? thumb : null,
-        subtitle: clip.srt && fs.existsSync(path.join(clipsDir, clip.srt)) ? path.join(clipsDir, clip.srt) : null,
-        words: Array.isArray(clip.words) ? clip.words : [],
-        sentences: Array.isArray(clip.sentences) ? clip.sentences : [],
-        captions: clip.captions !== false,
-        captionTiming: Number(clip.captionTiming) || 0,
-        coverTime: Number.isFinite(Number(clip.coverTime)) ? Number(clip.coverTime) : null,
-        edited: Boolean(clip.edited),
-        sizeBytes: fs.existsSync(output) ? fs.statSync(output).size : 0,
-      };
-    });
+    const summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    const clips = summary.clips.map((c) => mapProjectClip(dir, c));
     const okCount = clips.filter((c) => c.campaignRuleCheck?.ok).length;
+    const passCount = clips.filter((c) => c.campaignRuleCheck?.verdict === "pass" || c.campaignRuleCheck?.ok).length;
     return {
       ok: true,
-      fixed: target.length,
+      fixed,
       okCount,
+      passCount,
       clips,
-      message: `${target.length} klip için kurallar uygulandı (${okCount}/${clips.length} uygun).`,
+      failures,
+      message: failures.length
+        ? `${fixed} klip düzeltildi, ${failures.length} klip video işleminde hata verdi (metinler onarıldı).`
+        : `${fixed} klip kurallara göre düzeltildi (${passCount}/${clips.length} Geçti).`,
+    };
+  } catch (error) {
+    return { ok: false, message: error.message || String(error) };
+  }
+});
+
+/* Türkçe dolgu & sessizlik kesici — önizleme (videoya dokunmaz, kör kesim yok). */
+ipcMain.handle("clip:cleanupPreview", async (_e, dir, index, options) => {
+  try {
+    const summaryPath = path.join(dir || "", "proje.json");
+    if (!dir || !fs.existsSync(summaryPath)) return { ok: false, message: "Proje bulunamadı." };
+    const summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    const clip = (summary.clips || []).find((c) => Number(c.index) === Number(index));
+    if (!clip) return { ok: false, message: "Klip bulunamadı." };
+
+    const settings = readSettings();
+    const opts = {
+      minSilence: Number(options?.minSilence) > 0 ? Number(options.minSilence) : (Number(settings.cleanupMinSilence) || 0.8),
+      keepPad: options?.keepPad !== undefined ? Number(options.keepPad) : 0.12,
+      fillerPad: options?.fillerPad !== undefined ? Number(options.fillerPad) : 0.03,
+      minPiece: options?.minPiece !== undefined ? Number(options.minPiece) : 0.3,
+    };
+    const baseSegs = Array.isArray(clip.segments) && clip.segments.length
+      ? clip.segments.map((s) => ({ start: Number(s.start), end: Number(s.end) }))
+      : [{ start: Number(clip.start) || 0, end: Number(clip.end) || 0 }];
+    const rangeStart = Math.min(...baseSegs.map((s) => s.start));
+    const rangeEnd = Math.max(...baseSegs.map((s) => s.end));
+    const words = (Array.isArray(clip.words) ? clip.words : []).filter((w) => Number(w.end) > rangeStart && Number(w.start) < rangeEnd);
+
+    const found = cleanup.findCleanupCandidates({ words, start: rangeStart, end: rangeEnd, options: opts });
+    const items = [];
+    let lastEnd = -Infinity;
+    for (const c of found.items) {
+      if (c.start < lastEnd - 1e-6) continue;
+      items.push({ ...c, id: `c${items.length}` });
+      lastEnd = c.end;
+    }
+
+    const keptPreview = cleanup.computeKeptSegments(
+      { start: rangeStart, end: rangeEnd },
+      items,
+      baseSegs,
+      { ...opts, minPiece: 0.3 }
+    );
+    const keptWords = cleanup.keptSourceWords(words, keptPreview.segments);
+    const hook = cleanup.suggestHook(keptWords);
+    const baseDuration = baseSegs.reduce((sum, s) => sum + Math.max(0, s.end - s.start), 0);
+    const defaultSelectedCount = items.filter((i) => i.enabled !== false).length;
+
+    return {
+      ok: true,
+      items,
+      fillers: items.filter((i) => i.kind === "filler"),
+      silences: items.filter((i) => i.kind === "silence"),
+      defaultSelectedCount,
+      hook,
+      options: opts,
+      baseDuration: Math.round(baseDuration * 100) / 100,
+      keptDuration: Math.round(keptPreview.keptDuration * 100) / 100,
+      removableDuration: Math.round(keptPreview.removedDuration * 100) / 100,
+      totalRemovable: keptPreview.removedDuration,
+      message: `${items.length} aday bulundu (${defaultSelectedCount} öneri açık, ~${keptPreview.removedDuration.toFixed(1)} sn tasarruf).`,
+    };
+  } catch (error) {
+    return { ok: false, message: error.message || String(error) };
+  }
+});
+
+/* Seçilen kesim adaylarını uygula + istenirse kancayı ilk 2,5 sn'ye taşı. */
+ipcMain.handle("clip:cleanupApply", async (_e, dir, index, payload) => {
+  try {
+    const summaryPath = path.join(dir || "", "proje.json");
+    if (!dir || !fs.existsSync(summaryPath)) return { ok: false, message: "Proje bulunamadı." };
+    const summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    const clip = (summary.clips || []).find((c) => Number(c.index) === Number(index));
+    if (!clip) return { ok: false, message: "Klip bulunamadı." };
+
+    const settings = readSettings();
+    const opts = {
+      minSilence: Number(payload?.options?.minSilence) > 0 ? Number(payload.options.minSilence) : (Number(settings.cleanupMinSilence) || 0.8),
+      keepPad: payload?.options?.keepPad !== undefined ? Number(payload.options.keepPad) : 0.12,
+      fillerPad: payload?.options?.fillerPad !== undefined ? Number(payload.options.fillerPad) : 0.03,
+      minPiece: payload?.options?.minPiece !== undefined ? Number(payload.options.minPiece) : 0.3,
+    };
+    const baseSegs = Array.isArray(clip.segments) && clip.segments.length
+      ? clip.segments.map((s) => ({ start: Number(s.start), end: Number(s.end) }))
+      : [{ start: Number(clip.start) || 0, end: Number(clip.end) || 0 }];
+    const rangeStart = Math.min(...baseSegs.map((s) => s.start));
+    const rangeEnd = Math.max(...baseSegs.map((s) => s.end));
+
+    const activeCuts = (Array.isArray(payload?.items) ? payload.items : [])
+      .filter((i) => i && i.enabled !== false && Number(i.end) > Number(i.start))
+      .map((i) => ({ start: Number(i.start), end: Number(i.end), enabled: true }));
+    const kept = cleanup.computeKeptSegments({ start: rangeStart, end: rangeEnd }, activeCuts, baseSegs, { ...opts, minPiece: 0.3 });
+    if (!kept.segments.length || kept.keptDuration < 0.5) {
+      return { ok: false, message: "Bu kesimler uygulanırsa klipten geriye anlamlı bir parça kalmıyor. Bazı kesimleri kapatın." };
+    }
+
+    let finalSegs = kept.segments.map((s) => ({ ...s }));
+    let preserveOrder = false;
+    let boost = null;
+    if (payload?.moveHook) {
+      const rawHook = payload.hookStart;
+      const hookStart = rawHook !== undefined && rawHook !== null && rawHook !== "" && Number.isFinite(Number(rawHook)) ? Number(rawHook) : null;
+      const kw = cleanup.keptSourceWords(clip.words || [], kept.segments);
+      boost = cleanup.applyHookBoost({ segments: kept.segments, words: kw, hookStart, hookSeconds: Number(payload.hookSeconds) || 2.5, minPiece: opts.minPiece });
+      finalSegs = boost.segments;
+      preserveOrder = Boolean(boost.moved);
+    }
+
+    if (kept.removedDuration < 0.05 && !preserveOrder) {
+      return { ok: false, message: "Uygulanacak açık kesim seçilmedi ve kanca zaten başta. Listeden en az bir kesim açın." };
+    }
+
+    const segStart = Math.min(...finalSegs.map((s) => s.start));
+    const segEnd = Math.max(...finalSegs.map((s) => s.end));
+    const sourceWords = cleanup.keptSourceWords(clip.words || [], finalSegs);
+    const sourceSentences = cleanup.keptSourceSentences(clip.sentences || [], finalSegs);
+    const send = (event) => { if (win && !win.isDestroyed()) win.webContents.send("pipeline:event", event); };
+
+    const res = await rerenderClip({
+      projectDir: dir,
+      clipIndex: index,
+      emit: send,
+      edit: {
+        segments: finalSegs,
+        preserveOrder,
+        start: segStart,
+        end: segEnd,
+        words: sourceWords,
+        sentences: sourceSentences,
+        preserveMeta: true,
+        refreshRules: true,
+      },
+    });
+    if (!res?.ok) return { ok: false, message: res?.message || "Kesim uygulanamadı." };
+
+    const fresh = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+    const pos = fresh.clips.findIndex((c) => Number(c.index) === Number(index));
+    if (pos >= 0) {
+      fresh.clips[pos].cleanupMeta = {
+        removedDuration: Math.round(kept.removedDuration * 100) / 100,
+        cutCount: activeCuts.length,
+        movedHook: Boolean(boost?.moved),
+        at: new Date().toISOString(),
+      };
+      fresh.updatedAt = new Date().toISOString();
+      atomicWriteJson(summaryPath, fresh);
+    }
+    const updatedClip = pos >= 0 ? mapProjectClip(dir, fresh.clips[pos]) : res.clip;
+    const movedNote = boost?.moved ? " Kanca ilk 2,5 sn'ye taşındı." : (payload?.moveHook && boost?.alreadyAtFront ? " Kanca zaten baştaydı." : "");
+    return {
+      ok: true,
+      removedDuration: kept.removedDuration,
+      keptDuration: kept.keptDuration,
+      cutCount: activeCuts.length,
+      movedHook: Boolean(boost?.moved),
+      segments: updatedClip?.segments || finalSegs,
+      clip: updatedClip,
+      message: `${activeCuts.length} kesim uygulandı (~${kept.removedDuration.toFixed(1)} sn kısaldı, yeni süre ${(Number(updatedClip?.duration) || kept.keptDuration).toFixed(1)} sn).${movedNote}`,
     };
   } catch (error) {
     return { ok: false, message: error.message || String(error) };
@@ -1030,23 +1258,12 @@ ipcMain.handle("project:refreshMeta", async (_e, dir) => {
     for (const clip of summary.clips) applyCampaignRules(clip, rules);
     summary.settings = { ...(summary.settings || {}), ...settings };
     summary.updatedAt = new Date().toISOString();
-    fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+    atomicWriteJson(summaryPath, summary);
     const okCount = summary.clips.filter((c) => c.campaignRuleCheck?.ok).length;
     return {
       ok: true,
       rules,
-      clips: summary.clips.map((clip) => {
-        const clipsDir = path.join(dir, "klipler");
-        const output = path.join(clipsDir, clip.file);
-        const thumb = path.join(clipsDir, clip.file.replace(/\.mp4$/i, ".jpg"));
-        return {
-          ...clip,
-          output,
-          thumb: fs.existsSync(thumb) ? thumb : null,
-          subtitle: clip.srt && fs.existsSync(path.join(clipsDir, clip.srt)) ? path.join(clipsDir, clip.srt) : null,
-          sizeBytes: fs.existsSync(output) ? fs.statSync(output).size : 0,
-        };
-      }),
+      clips: summary.clips.map((clip) => mapProjectClip(dir, clip)),
       okCount,
       message: `${summary.clips.length} klip güncel kampanya kurallarıyla yenilendi (${okCount}/${summary.clips.length} uygun).`,
     };
@@ -1086,7 +1303,7 @@ ipcMain.handle("clip:delete", async (_e, dir, index) => {
     }
     summary.clips = clips;
     summary.updatedAt = new Date().toISOString();
-    fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+    atomicWriteJson(summaryPath, summary);
     const list = readLibrary();
     const lib = list.find((it) => it.dir === dir);
     if (lib) { lib.clipCount = clips.length; lib.status = "ready"; writeLibrary(list); }
@@ -1234,7 +1451,7 @@ ipcMain.handle("project:bulkReplace", async (_e, dir, find, replace) => {
     }
     summary.clips = clips;
     summary.updatedAt = new Date().toISOString();
-    fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
+    atomicWriteJson(summaryPath, summary);
     return { ok: true, changed, replacements, total: clips.length, clips };
   } catch (error) {
     return { ok: false, message: error.message || String(error) };
@@ -1442,24 +1659,161 @@ ipcMain.handle("support:open", async (_e, url) => {
 
 const userDataDir = () => app.getPath("userData");
 
+const CHANGE_KIND_LABELS = {
+  rule: "kural değişti",
+  budget: "bütçe değişti",
+  rate: "oran değişti",
+  payout: "ödeme koşulu değişti",
+  closed: "kampanya kapandı",
+  duration: "süre şartı değişti",
+  hashtag: "hashtag şartı değişti",
+};
+
+function changeSummaryText(ch) {
+  const kinds = Array.isArray(ch?.changeKinds) ? ch.changeKinds : [];
+  const labels = kinds.map((k) => CHANGE_KIND_LABELS[k] || k).filter(Boolean);
+  if (labels.length) return labels.slice(0, 3).join(", ");
+  const keys = Array.isArray(ch?.keys) ? ch.keys : [];
+  return keys.length ? keys.slice(0, 3).join(", ") : "Kampanya bilgisi güncellendi";
+}
+
+/* Yalnızca kullanıcı tıklamasıyla çalışan tarama/kontrol akışlarından çağrılır.
+   Zamanlayıcı/timer içermez: yerel Electron Notification + arayüz toast olayı. */
+function notifyCampaignChanges(changes) {
+  const list = (Array.isArray(changes) ? changes : []).filter(Boolean);
+  if (!list.length) return 0;
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) {
+      try { w.webContents.send("campaigns:event", { type: "changes", changes: list.slice(0, 20), count: list.length, at: new Date().toISOString() }); } catch {}
+    }
+  }
+  const settings = readSettings();
+  let shown = 0;
+  if (settings.notifyOnCampaignChange !== false) {
+    try {
+      if (Notification && typeof Notification.isSupported === "function" && Notification.isSupported()) {
+        for (const ch of list.slice(0, 3)) {
+          const n = new Notification({
+            title: ch.changeKinds?.includes("closed") ? "Kesit — kampanya kapandı" : "Kesit — kampanya değişikliği",
+            body: `${String(ch.title || "Kampanya").slice(0, 70)}: ${changeSummaryText(ch)}`,
+            silent: false,
+          });
+          n.show();
+          shown += 1;
+        }
+        if (list.length > 3) {
+          const extra = new Notification({ title: "Kesit — kampanya değişiklikleri", body: `+${list.length - 3} kampanyada daha değişiklik var. Ayrıntılar Değişim Merkezi'nde.` });
+          extra.show();
+          shown += 1;
+        }
+      }
+    } catch { /* sistem bildirimi desteklenmiyorsa UI toast yeterli */ }
+  }
+  return shown;
+}
+
+function enrichOneCampaign(c, store, subStore, watchSet) {
+  const id = String(c?.id || "");
+  const watched = watchSet.has(id);
+  return {
+    ...c,
+    watched,
+    burnEstimate: campaigns.computeBurnRate(store.history?.[id], c),
+    userScore: tracker.scoreUserCampaign(subStore, c),
+  };
+}
+
+function enrichCampaignPayload(payload, extraCampaigns = null) {
+  const store = campaigns.readStore(userDataDir());
+  const subStore = submissions.read(userDataDir());
+  const watchedIds = Array.isArray(store.watched) ? store.watched.map(String) : [];
+  const watchSet = new Set(watchedIds);
+  const enrich = (c) => enrichOneCampaign(c, store, subStore, watchSet);
+  const out = {
+    ...payload,
+    watched: watchedIds,
+    watchedIds,
+    watchedCount: watchedIds.length,
+  };
+  if (Array.isArray(payload?.campaigns)) out.campaigns = payload.campaigns.map(enrich);
+  if (Array.isArray(extraCampaigns)) out.campaigns = extraCampaigns.map(enrich);
+  if (payload?.campaign && typeof payload.campaign === "object") out.campaign = enrich(payload.campaign);
+  return out;
+}
+
+function notifyFromRefreshResult(res) {
+  try {
+    if (!res?.ok) return;
+    const feed = campaigns.changeFeed(userDataDir());
+    const changedSet = new Set([...(res.changedIds || []), ...(res.removedIds || [])].map(String));
+    const items = (feed.items || []).filter((e) => changedSet.has(String(e.id)) && e.kind !== "new").slice(0, 12);
+    notifyCampaignChanges(items);
+  } catch { /* bildirim hatası taramayı etkilemez */ }
+}
+
 ipcMain.handle("campaigns:load", async () => {
   const store = campaigns.readStore(userDataDir());
-  return {
+  const list = campaigns.filterAndSort(store.campaigns, {}, store.source, {
+    history: store.history,
+    watchedIds: store.watched,
+    submissions: submissions.read(userDataDir()),
+  });
+  return enrichCampaignPayload({
     ok: true,
     updatedAt: store.updatedAt,
-    campaigns: campaigns.filterAndSort(store.campaigns, {}, store.source),
+    campaigns: list,
     source: store.source || {},
     changeLog: (store.changeLog || []).slice(0, 200),
-    historyDays: Object.keys(store.history || {}).length ? Object.values(store.history).reduce((m, list) => Math.max(m, list.length), 0) : 0,
-  };
+    historyDays: Object.keys(store.history || {}).length ? Object.values(store.history).reduce((m, l) => Math.max(m, l.length), 0) : 0,
+  });
 });
 
 ipcMain.handle("campaigns:refresh", async (_e, options) => {
   /* Filtreler renderer tarafında uygulanır; tüm kayıtlar döndürülür ki filtre sıfırlanınca liste kaybolmasın. */
-  return campaigns.refresh(userDataDir(), {
+  const res = await campaigns.refresh(userDataDir(), {
     pages: Number(options?.pages) || 4,
     mode: String(options?.mode || "clipping"),
   });
+  notifyFromRefreshResult(res);
+  return enrichCampaignPayload(res);
+});
+
+ipcMain.handle("campaigns:watch", async (_e, id, value) => {
+  const res = campaigns.setWatched(userDataDir(), id, value);
+  const enriched = enrichCampaignPayload(res);
+  const singleId = Array.isArray(id) ? "" : String(id || "");
+  const card = singleId && Array.isArray(enriched.campaigns)
+    ? enriched.campaigns.find((c) => String(c.id) === singleId) || null
+    : null;
+  return {
+    ...enriched,
+    isWatched: card ? Boolean(card.watched) : (typeof res.watched === "boolean" ? res.watched : undefined),
+    campaign: card,
+  };
+});
+
+ipcMain.handle("campaigns:checkWatched", async () => {
+  try {
+    const res = await campaigns.checkWatchedDetails(userDataDir(), { delayMs: 250 });
+    notifyCampaignChanges(res.changes);
+    const store = campaigns.readStore(userDataDir());
+    const list = campaigns.filterAndSort(store.campaigns, {}, store.source, {
+      history: store.history,
+      watchedIds: store.watched,
+      submissions: submissions.read(userDataDir()),
+    });
+    return enrichCampaignPayload({
+      ...res,
+      ok: true,
+      updatedAt: store.updatedAt,
+      changeLog: (store.changeLog || []).slice(0, 200),
+      message: !res.requested
+        ? "İzleme listesi boş. Kartlardan \"İzle\" ile kampanya ekleyebilirsin."
+        : `${res.checked}/${res.requested} izlenen kampanya kontrol edildi: ${res.changedCount} değişiklik, ${res.failures.length} okunamayan.`,
+    }, list);
+  } catch (error) {
+    return { ok: false, message: error.message || String(error) };
+  }
 });
 
 ipcMain.handle("campaigns:changes", async () => campaigns.changeFeed(userDataDir()));
@@ -1468,7 +1822,7 @@ ipcMain.handle("campaigns:detail", async (_e, id) => {
   const result = await campaigns.fetchCampaignDetail(id);
   if (!result.ok) return result;
   const campaign = campaigns.mergeDetail(userDataDir(), result.detail.id, result.detail);
-  return { ok: true, detail: result.detail, campaign };
+  return enrichCampaignPayload({ ok: true, detail: result.detail, campaign });
 });
 
 ipcMain.handle("campaigns:import", async (_e, text) => campaigns.importInput(userDataDir(), text));
@@ -1489,11 +1843,30 @@ ipcMain.handle("submissions:add", async (_e, payload) => submissions.add(userDat
 ipcMain.handle("submissions:update", async (_e, id, patch) => submissions.update(userDataDir(), id, patch || {}));
 ipcMain.handle("submissions:remove", async (_e, id) => submissions.remove(userDataDir(), id));
 ipcMain.handle("submissions:csv", async () => dataStore.exportCsv(userDataDir()));
+ipcMain.handle("submissions:board", async () => submissions.board(userDataDir()));
+ipcMain.handle("submissions:upsert", async (_e, payload) => submissions.upsertCard(userDataDir(), payload || {}));
+ipcMain.handle("submissions:importCsv", async (_e, text) => submissions.importCsv(userDataDir(), String(text || "")));
 
-ipcMain.handle("data:stats", async () => dataStore.stats(userDataDir()));
+ipcMain.handle("data:stats", async () => ({ ...dataStore.stats(userDataDir()), security: accountsStore.securityStatus() }));
 ipcMain.handle("data:backup", async () => dataStore.backup(userDataDir()));
 ipcMain.handle("data:restore", async (_e, file) => dataStore.restore(userDataDir(), file));
 ipcMain.handle("data:open-folder", async () => shell.openPath(userDataDir()));
+ipcMain.handle("data:supportPackage", async (_e, opts) => {
+  try {
+    const r = await dataStore.supportPackage(userDataDir(), {
+      appVersion: app.getVersion(),
+      electronVersion: process.versions.electron || "",
+      ...(opts || {}),
+      settingsData: readSettings(),
+    });
+    if (r?.ok && r.file && !opts?.noReveal) {
+      try { shell.showItemInFolder(r.file); } catch {}
+    }
+    return r;
+  } catch (error) {
+    return { ok: false, message: error.message || String(error) };
+  }
+});
 
 ipcMain.handle("campaigns:clear", async () => campaigns.clear(userDataDir()));
 
@@ -1513,11 +1886,15 @@ ipcMain.handle("campaigns:reread", async (_e, id) => {
     const next = fresh.campaigns.find((c) => c.id === id) || fresh.campaigns.find((c) => c.id === res.campaigns?.[0]?.id);
     if (!next) return { ok: false, message: "Kurallar yeniden okunamadı." };
     next.favorite = Boolean(prev.favorite);
+    next.watched = Boolean(prev.watched || (fresh.watched || []).map(String).includes(String(next.id)));
     if (prev.sourceType === "discover") {
       next.sourceType = prev.sourceType;
       next.sourceProvider = prev.sourceProvider || "contentrewards";
     }
+    fresh.watched = Array.isArray(store.watched) ? store.watched : (fresh.watched || []);
     campaigns.writeStore(userDataDir(), fresh);
+
+    const diff = campaigns.buildRuleDiff(prev, next);
     const key = (c) => ({
       hashtags: (c.hashtags || []).join(" "),
       keywords: (c.keywords || []).join(", "),
@@ -1526,24 +1903,33 @@ ipcMain.handle("campaigns:reread", async (_e, id) => {
     });
     const before = key(prev);
     const after = key(next);
-    const changes = Object.keys(before).filter((k) => before[k] !== after[k]);
-    if (changes.length) {
-      campaigns.addChangeLogEntries(userDataDir(), [{
-        at: new Date().toISOString(),
-        kind: "changed",
+    const changes = diff.fields.map((f) => f.label);
+    if (diff.changed) {
+      const nowIso = new Date().toISOString();
+      const logEntry = {
+        at: nowIso,
+        kind: diff.changeKinds.includes("closed") ? "gone" : "changed",
         id: next.id,
         title: next.title || prev.title || "Kampanya",
         keys: changes,
-      }]);
+        changeKinds: diff.changeKinds,
+        beforeText: diff.beforeText.slice(0, 4000),
+        afterText: diff.afterText.slice(0, 4000),
+        rows: diff.rows.slice(0, 80),
+      };
+      campaigns.addChangeLogEntries(userDataDir(), [logEntry]);
+      notifyCampaignChanges([{ id: next.id, title: logEntry.title, ...logEntry }]);
     }
-    return {
+    return enrichCampaignPayload({
       ok: true,
       campaign: next,
       changes,
+      changeKinds: diff.changeKinds,
       before,
       after,
-      message: changes.length ? `Kurallar güncellendi: ${changes.join(", ")}` : "Kurallarda değişiklik yok.",
-    };
+      diff,
+      message: changes.length ? `Kurallar güncellendi: ${changes.slice(0, 4).join(", ")}${changes.length > 4 ? ` (+${changes.length - 4})` : ""}` : "Kurallarda değişiklik yok.",
+    });
   } catch (error) {
     return { ok: false, message: error.message || String(error) };
   }

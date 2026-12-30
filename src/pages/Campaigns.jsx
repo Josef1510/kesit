@@ -265,6 +265,125 @@ function SubmissionRow({ item, onUpdate, onRemove, onReveal }) {
   );
 }
 
+function BoardCard({ item, stages, onPatch, onRemove, onOpenCampaign }) {
+  const [postUrl, setPostUrl] = useState(item.postUrl || "");
+  const [views, setViews] = useState(item.views ? String(item.views) : "");
+  const [payout, setPayout] = useState(item.payout ? String(item.payout) : "");
+  useEffect(() => { setPostUrl(item.postUrl || ""); }, [item.postUrl]);
+  useEffect(() => { setViews(item.views ? String(item.views) : ""); }, [item.views]);
+  useEffect(() => { setPayout(item.payout ? String(item.payout) : ""); }, [item.payout]);
+  const stageMeta = stages.find((s) => s.id === item.stage) || stages[0] || { label: item.stage, color: "#8b95a5" };
+  return (
+    <div className="board-card">
+      <div className="board-card-head">
+        <b title={item.campaignTitle}>{item.campaignTitle}</b>
+        <button type="button" className="icon-btn danger" onClick={() => onRemove(item)} title="Kartı sil">
+          <Icon name="trash" size={12} />
+        </button>
+      </div>
+      {item.campaignId && onOpenCampaign ? (
+        <button type="button" className="board-link-btn" onClick={() => onOpenCampaign(item.campaignId)} title="Keşif listesinde aç">
+          Kampanyayı gör
+        </button>
+      ) : item.campaignUrl ? (
+        <button type="button" className="board-link-btn" onClick={() => openLink(item.campaignUrl)}>Kampanya sayfası</button>
+      ) : null}
+      <label className="board-field">
+        <span>Aşama</span>
+        <select value={item.stage} onChange={(e) => onPatch(item, { stage: e.target.value })} style={{ borderColor: stageMeta.color || undefined }}>
+          {stages.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+        </select>
+      </label>
+      <label className="board-field">
+        <span>Yayın linki</span>
+        <input value={postUrl} onChange={(e) => setPostUrl(e.target.value)} placeholder="https://tiktok.com/…" spellCheck={false} />
+      </label>
+      <div className="board-two">
+        <label className="board-field">
+          <span>Görüntülenme</span>
+          <input value={views} onChange={(e) => setViews(e.target.value)} placeholder="0" inputMode="numeric" />
+        </label>
+        <label className="board-field">
+          <span>Ödeme ($)</span>
+          <input value={payout} onChange={(e) => setPayout(e.target.value)} placeholder="0" inputMode="decimal" />
+        </label>
+      </div>
+      <div className="board-card-actions">
+        <button
+          type="button"
+          className="btn tiny primary"
+          onClick={() => onPatch(item, { postUrl: postUrl.trim(), views: views.trim() || 0, payout: payout.trim() || 0 })}
+        >
+          Kaydet
+        </button>
+        {postUrl.trim() ? (
+          <button type="button" className="btn tiny ghost" onClick={() => openLink(postUrl.trim())} title="Yayını tarayıcıda aç">
+            <Icon name="external" size={11} />
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function DiffModal({ modal, onClose }) {
+  if (!modal || !modal.diff) return null;
+  const d = modal.diff;
+  const rows = Array.isArray(d.rows) && d.rows.length
+    ? d.rows
+    : String(d.afterText || d.beforeText || "").split(/\r?\n/).map((line) => ({ kind: "change", left: d.beforeText || "", right: line }));
+  const fields = Array.isArray(d.fields) ? d.fields : [];
+  return (
+    <div className="diff-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Kural farkı">
+      <div className="diff-modal card" onClick={(e) => e.stopPropagation()}>
+        <div className="diff-modal-head">
+          <div>
+            <span className="eyebrow">Eski / yeni kural karşılaştırması</span>
+            <h3>{modal.title || "Kural farkı"}</h3>
+            {modal.subtitle ? <small>{modal.subtitle}</small> : null}
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Kapat"><Icon name="x" size={16} /></button>
+        </div>
+
+        {fields.length ? (
+          <div className="diff-fields">
+            {fields.map((f) => (
+              <div key={f.key || f.label} className={`diff-field kind-${f.kind || "rule"}`}>
+                <b>{f.label}</b>
+                <span className="diff-old">{String(f.before ?? "") || "—"}</span>
+                <Icon name="arrow" size={12} />
+                <span className="diff-new">{String(f.after ?? "") || "—"}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="diff-grid diff-grid-head">
+          <span>Eski kural / metin</span>
+          <span>Yeni kural / metin</span>
+        </div>
+        <div className="diff-grid-body">
+          {rows.map((r, idx) => (
+            <div key={idx} className={`diff-grid-row kind-${r.kind || r.type || "same"}`}>
+              <span className={`diff-cell left ${(r.kind || r.type) === "del" || (r.kind || r.type) === "change" ? "diff-removed" : ""}`}>
+                {r.left || ""}
+              </span>
+              <span className={`diff-cell right ${(r.kind || r.type) === "add" || (r.kind || r.type) === "change" ? "diff-added" : ""}`}>
+                {r.right || ""}
+              </span>
+            </div>
+          ))}
+        </div>
+        <div className="diff-modal-foot">
+          <span><i className="diff-swatch removed" /> Çıkarılan / eski</span>
+          <span><i className="diff-swatch added" /> Eklenen / yeni</span>
+          <button type="button" className="btn subtle" onClick={onClose}>Kapat</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Campaigns({ onProduce, onApplySettings, onNotify, runBusy }) {
   const [items, setItems] = useState([]);
   const [updatedAt, setUpdatedAt] = useState(null);
@@ -299,6 +418,18 @@ export default function Campaigns({ onProduce, onApplySettings, onNotify, runBus
   const [error, setError] = useState("");
   const [ask, setAsk] = useState("Bu kampanyanın kurallarını oku, en çok kazandıran videoları incele ve bana 5 video fikri ver.");
   const [answer, setAnswer] = useState(null);
+  const [viewTab, setViewTab] = useState("discover");
+  const [watchedBusy, setWatchedBusy] = useState(false);
+  const [watchCheckResult, setWatchCheckResult] = useState(null);
+  const [diffModal, setDiffModal] = useState(null);
+  const [board, setBoard] = useState(null);
+  const [boardBusy, setBoardBusy] = useState(false);
+  const [boardMsg, setBoardMsg] = useState("");
+  const [boardCsv, setBoardCsv] = useState("");
+  const [boardCsvOpen, setBoardCsvOpen] = useState(false);
+  const [boardNewTitle, setBoardNewTitle] = useState("");
+
+  const watchedCount = useMemo(() => items.filter((c) => c.watched).length, [items]);
 
   const runAssistant = (question) => {
     const q = String(question ?? ask).trim();
@@ -496,6 +627,176 @@ Kaynak: ${plan.sourceUrl || "-"}`;
     }
   };
 
+  const toggleWatch = async (campaign, nextValue) => {
+    if (!campaign || !api?.campaignsWatch) return;
+    const next = nextValue !== undefined ? Boolean(nextValue) : !campaign.watched;
+    setItems((prev) => prev.map((c) => (c.id === campaign.id ? { ...c, watched: next } : c)));
+    try {
+      const res = await api.campaignsWatch(campaign.id, next);
+      if (res?.ok) {
+        if (Array.isArray(res.campaigns) && res.campaigns.length) {
+          const byId = new Map(res.campaigns.map((c) => [c.id, c]));
+          setItems((prev) => prev.map((c) => {
+            const fresh = byId.get(c.id);
+            return fresh ? { ...c, watched: Boolean(fresh.watched), burnEstimate: fresh.burnEstimate || c.burnEstimate, userScore: fresh.userScore || c.userScore } : c;
+          }));
+        }
+        onNotify?.(next ? `"${campaign.title}" izleme listesine eklendi.` : `"${campaign.title}" izleme listesinden çıkarıldı.`);
+      } else {
+        setItems((prev) => prev.map((c) => (c.id === campaign.id ? { ...c, watched: !next } : c)));
+        onNotify?.(res?.message || "İzleme ayarı kaydedilemedi.", "warn");
+      }
+    } catch (err) {
+      setItems((prev) => prev.map((c) => (c.id === campaign.id ? { ...c, watched: !next } : c)));
+      onNotify?.(err.message || "İzleme ayarı kaydedilemedi.", "bad");
+    }
+  };
+
+  const checkWatchedNow = async () => {
+    if (!api?.campaignsCheckWatched || watchedBusy) return;
+    setWatchedBusy(true);
+    setError("");
+    try {
+      const res = await api.campaignsCheckWatched();
+      if (!res?.ok) {
+        onNotify?.(res?.message || "İzleme kontrolü yapılamadı.", "warn");
+        return;
+      }
+      if (Array.isArray(res.campaigns)) setItems(res.campaigns);
+      if (Array.isArray(res.changeLog)) setChangeLog(res.changeLog);
+      setWatchCheckResult({
+        message: res.message || "Kontrol tamamlandı.",
+        changes: Array.isArray(res.changes) ? res.changes : [],
+        failures: Array.isArray(res.failures) ? res.failures : [],
+        checked: res.checked || 0,
+        requested: res.requested || 0,
+        at: new Date().toISOString(),
+      });
+      onNotify?.(res.message || "İzlenen kampanyalar kontrol edildi.");
+    } catch (err) {
+      onNotify?.(err.message || "İzleme kontrolü başarısız.", "bad");
+    } finally {
+      setWatchedBusy(false);
+    }
+  };
+
+  const loadBoard = useCallback(async () => {
+    if (!api?.submissionsBoard) return;
+    setBoardBusy(true);
+    try {
+      const res = await api.submissionsBoard();
+      if (res?.ok) setBoard(res);
+    } catch {
+      /* pano okunamadı */
+    } finally {
+      setBoardBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (viewTab === "board") loadBoard();
+  }, [viewTab, loadBoard]);
+
+  const patchBoardItem = async (item, patch) => {
+    try {
+      const res = await api.submissionsUpdate?.(item.id, patch);
+      if (res?.ok) {
+        await loadBoard();
+        setSubmissions(res.items || []);
+      } else {
+        onNotify?.(res?.message || "Kart güncellenemedi.", "warn");
+      }
+    } catch (err) {
+      onNotify?.(err.message || "Kart güncellenemedi.", "bad");
+    }
+  };
+
+  const removeBoardItem = async (item) => {
+    try {
+      const res = await api.submissionsRemove?.(item.id);
+      if (res?.ok) {
+        await loadBoard();
+        setSubmissions(res.items || []);
+        onNotify?.("Kart takip panosundan silindi.");
+      }
+    } catch (err) {
+      onNotify?.(err.message || "Kart silinemedi.", "bad");
+    }
+  };
+
+  const addCampaignToBoard = async (campaign) => {
+    if (!campaign || !api?.submissionsUpsert) return;
+    try {
+      const listRes = await api.submissionsList?.();
+      const existing = (listRes?.items || []).find((x) => String(x.campaignId || "") === String(campaign.id));
+      if (existing) {
+        onNotify?.(`"${campaign.title}" zaten takip panosunda (${existing.stageLabel || existing.stage}).`);
+        setViewTab("board");
+        return;
+      }
+      const res = await api.submissionsUpsert({
+        campaignId: campaign.id,
+        campaignTitle: campaign.title,
+        campaignUrl: campaign.url || "",
+        publisherName: campaign.organizationName || campaign.brand || "",
+        bannerUrl: campaign.bannerUrl || "",
+        stage: "kesif",
+      });
+      if (res?.ok) {
+        onNotify?.(`"${campaign.title}" takip panosuna eklendi (Keşif).`);
+        if (viewTab === "board") loadBoard();
+      } else {
+        onNotify?.(res?.message || "Panoya eklenemedi.", "warn");
+      }
+    } catch (err) {
+      onNotify?.(err.message || "Panoya eklenemedi.", "bad");
+    }
+  };
+
+  const addManualBoardCard = async () => {
+    const title = boardNewTitle.trim();
+    if (!title) return;
+    try {
+      const res = await api.submissionsUpsert({ campaignTitle: title, stage: "kesif" });
+      if (res?.ok) {
+        setBoardNewTitle("");
+        setBoardMsg(`"${title}" panoya eklendi.`);
+        await loadBoard();
+      }
+    } catch (err) {
+      setBoardMsg(err.message || "Eklenemedi.");
+    }
+  };
+
+  const importBoardCsv = async () => {
+    if (!boardCsv.trim() || !api?.submissionsImportCsv) return;
+    setBoardBusy(true);
+    try {
+      const res = await api.submissionsImportCsv(boardCsv);
+      if (res?.ok) {
+        setBoardCsv("");
+        setBoardCsvOpen(false);
+        setBoardMsg(res.message || "CSV içe aktarıldı.");
+        onNotify?.(res.message || "CSV içe aktarıldı.");
+        await loadBoard();
+        await loadSubmissions();
+      } else {
+        setBoardMsg(res?.message || "CSV okunamadı.");
+      }
+    } catch (err) {
+      setBoardMsg(err.message || "CSV içe aktarılamadı.");
+    } finally {
+      setBoardBusy(false);
+    }
+  };
+
+  const openCampaignById = (id) => {
+    const found = items.find((c) => String(c.id) === String(id));
+    setViewTab("discover");
+    if (found) openCampaign(found);
+    else onNotify?.("Bu kampanya yerel keşif listesinde yok; İçe aktar ile bağlantısını ekleyebilirsin.", "warn");
+  };
+
   const toggleFavorite = async (campaign) => {
     const next = !campaign.favorite;
     setItems((prev) => prev.map((c) => (c.id === campaign.id ? { ...c, favorite: next } : c)));
@@ -575,6 +876,13 @@ Kaynak: ${plan.sourceUrl || "-"}`;
       const feed = await api.campaignsChanges?.();
       if (Array.isArray(feed?.items)) setChangeLog(feed.items);
       setRereadInfo(res);
+      if (res.diff?.changed) {
+        setDiffModal({
+          title: `${res.campaign?.title || campaign.title || "Kampanya"} — kural farkı`,
+          subtitle: "Yeniden okuma öncesi ve sonrası",
+          diff: res.diff,
+        });
+      }
       onNotify?.(res.message || "Kurallar yeniden okundu.");
     } catch (err) {
       setError(err.message || String(err));
@@ -715,6 +1023,41 @@ Kaynak: ${plan.sourceUrl || "-"}`;
         </div>
       </header>
 
+      <div className="camp-view-tabs" role="tablist" aria-label="Kampanya görünümleri">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewTab === "discover"}
+          className={`camp-view-tab ${viewTab === "discover" ? "on" : ""}`}
+          onClick={() => setViewTab("discover")}
+        >
+          <Icon name="search" size={14} /> Keşif
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewTab === "watched"}
+          className={`camp-view-tab ${viewTab === "watched" ? "on" : ""}`}
+          onClick={() => setViewTab("watched")}
+        >
+          <Icon name="bell" size={14} /> İzlediklerim ({watchedCount})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewTab === "board"}
+          className={`camp-view-tab ${viewTab === "board" ? "on" : ""}`}
+          onClick={() => setViewTab("board")}
+        >
+          <Icon name="grid" size={14} /> Takip Panosu
+        </button>
+        <span className="camp-sync-note" style={{ marginLeft: "auto" }}>
+          Otomatik tarama yok · yalnızca sen düğmeye bastığında kontrol edilir
+        </span>
+      </div>
+
+      {viewTab !== "board" ? (
+      <>
       <div className="camp-sync-strip">
         <div className="camp-mode-tabs" role="tablist" aria-label="Kaynak sekmeleri">
           {syncModes.map((m) => (
@@ -787,6 +1130,25 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                       <b>{entry.title || "Kampanya"}</b>
                       <small>{timeAgo(entry.at)}{entry.keys?.length ? ` · ${entry.keys.join(", ")}` : ""}</small>
                     </div>
+                    {(entry.rows?.length || entry.beforeText || entry.afterText || entry.diff) ? (
+                      <button
+                        type="button"
+                        className="btn tiny subtle"
+                        onClick={() => setDiffModal({
+                          title: `${entry.title || "Kampanya"} — kural farkı`,
+                          subtitle: timeAgo(entry.at),
+                          diff: entry.diff || {
+                            beforeText: entry.beforeText || "",
+                            afterText: entry.afterText || "",
+                            rows: entry.rows || [],
+                            fields: entry.fields || [],
+                            changed: true,
+                          },
+                        })}
+                      >
+                        Farkı gör
+                      </button>
+                    ) : null}
                     {found ? (
                       <div className="camp-change-actions">
                         <button type="button" className="btn tiny ghost" onClick={() => { openCampaign(found); setShowChanges(false); }}>İncele</button>
@@ -1141,10 +1503,64 @@ Kaynak: ${plan.sourceUrl || "-"}`;
         </section>
       ) : null}
 
+      {viewTab === "watched" ? (
+        <section className="card panel watch-panel">
+          <div className="watch-toolbar">
+            <div>
+              <b><Icon name="bell" size={15} /> İzleme listesi ({watchedCount})</b>
+              <small>Yalnızca izlediğin kampanyaların herkese açık detay sayfaları okunur; oran, bütçe, kural ve kapanma değişimleri karşılaştırılır.</small>
+            </div>
+            <button type="button" className="btn primary" onClick={checkWatchedNow} disabled={watchedBusy}>
+              <Icon name={watchedBusy ? "refresh" : "bell"} size={15} />
+              {watchedBusy ? "Kontrol ediliyor…" : `İzlediklerimi şimdi kontrol et (${watchedCount})`}
+            </button>
+          </div>
+          {watchCheckResult ? (
+            <div className="watch-result">
+              <p className="watch-result-msg"><b>{watchCheckResult.message}</b></p>
+              {watchCheckResult.changes.length ? (
+                <div className="watch-change-list">
+                  {watchCheckResult.changes.map((ch, idx) => (
+                    <div key={`${ch.id}-${idx}`} className="watch-change-row">
+                      <div>
+                        <b>{ch.title || ch.id}</b>
+                        <small>{(ch.keys || []).join(", ") || "Kural değişikliği"}</small>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn tiny subtle"
+                        onClick={() => setDiffModal({
+                          title: `${ch.title || "Kampanya"} — kural farkı`,
+                          subtitle: "İzleme kontrolü · önceki ve yeni değerler",
+                          diff: ch.diff || {
+                            beforeText: ch.beforeText || ch.before || "",
+                            afterText: ch.afterText || ch.after || "",
+                            rows: ch.rows || [],
+                            fields: ch.fields || [],
+                            changed: true,
+                          },
+                        })}
+                      >
+                        Yan yana farkı gör
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              {watchCheckResult.failures.length ? (
+                <small className="watch-failures">
+                  Okunamayanlar: {watchCheckResult.failures.slice(0, 5).map((f) => `${f.id} (${f.message})`).join(" · ")}
+                </small>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       <div className="camp-layout">
         <section className="camp-list">
           <div className="camp-list-head">
-            <b>{visible.length} kampanya</b>
+            <b>{(viewTab === "watched" ? visible.filter((c) => c.watched) : visible).length} kampanya{viewTab === "watched" ? " (izleniyor)" : ""}</b>
             <span>
               {filters.sort === "source"
                 ? "Kaynak sayfasındaki canlı sıra."
@@ -1156,10 +1572,10 @@ Kaynak: ${plan.sourceUrl || "-"}`;
 
           {loading ? (
             <div className="card panel camp-empty"><Icon name="refresh" size={20} /> Yerel kayıt okunuyor…</div>
-          ) : !visible.length ? (
+          ) : !(viewTab === "watched" ? visible.filter((c) => c.watched) : visible).length ? (
             <div className="card panel camp-empty">
-              <Icon name="spark" size={22} />
-              <h3>{items.length ? "Filtrelere uyan kampanya yok" : "Henüz kampanya taranmadı"}</h3>
+              <Icon name={viewTab === "watched" ? "bell" : "spark"} size={22} />
+              <h3>{viewTab === "watched" ? "İzleme listen boş" : items.length ? "Filtrelere uyan kampanya yok" : "Henüz kampanya taranmadı"}</h3>
               <p>
                 {items.length
                   ? "Filtreleri gevşet veya sıfırla."
@@ -1174,7 +1590,7 @@ Kaynak: ${plan.sourceUrl || "-"}`;
               )}
             </div>
           ) : (
-            visible.map((c) => {
+            (viewTab === "watched" ? visible.filter((c) => c.watched) : visible).map((c) => {
               const score = scoreOf(c);
               const isSelected = selected?.id === c.id;
               return (
@@ -1205,6 +1621,14 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                       >
                         <Icon name="grid" size={13} />
                       </button>
+                      <button
+                        type="button"
+                        className={`camp-tool-btn ${c.watched ? "on watch-on" : ""}`}
+                        title={c.watched ? "İzleme listesinden çıkar" : "İzle — değişiklikleri takip et"}
+                        onClick={(e) => { e.stopPropagation(); toggleWatch(c); }}
+                      >
+                        <Icon name="bell" size={13} />
+                      </button>
                     </div>
                     <span className="camp-card-score" title="Kesit uygunluk skoru">{score}</span>
                     <span className="camp-card-rate" title={c.sourceRateLabel ? `Kaynak etiketi: ${c.sourceRateLabel}` : ""}>
@@ -1228,6 +1652,7 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                         {c.sourceFundedAgo ? <span className="camp-badge funded" title="Kaynağın fonlama yaşı">{c.sourceFundedAgo} önce fonlandı</span> : null}
                         {c.sourceMode && c.sourceMode !== "clipping" ? <span className="camp-badge mint">{c.sourceMode.toUpperCase()}</span> : null}
                         {c.favorite ? <span className="camp-badge fav"><Icon name="star" size={11} /> Favori</span> : null}
+                        {c.watched ? <span className="camp-badge mint"><Icon name="bell" size={11} /> İzleniyor</span> : null}
                         {c.isVerified ? <span className="camp-badge ok"><Icon name="check" size={11} /> Doğrulanmış</span> : null}
                         {!c.requiresApplication ? <span className="camp-badge mint">Başvurusuz</span> : <span className="camp-badge">Başvuru gerekir</span>}
                         {c.active ? <span className="camp-badge ok">Aktif</span> : <span className="camp-badge">7 gündür sessiz</span>}
@@ -1255,6 +1680,40 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                       <small>Kaynak doluluk %{Math.round(c.sourceProgress)}</small>
                     </div>
                   ) : null}
+                  <div className="camp-card-insights" onClick={(e) => e.stopPropagation()}>
+                    <div className="camp-insight-badges">
+                      {c.burnEstimate?.daysLeft !== null && c.burnEstimate?.daysLeft !== undefined ? (
+                        <span className="camp-insight burn" title={`Günlük bütçe tükenme: ${money(c.burnEstimate.dailyBurn)} · güven: %${Math.round((c.burnEstimate.confidence || 0) * 100)}`}>
+                          {c.burnEstimate.label}
+                        </span>
+                      ) : null}
+                      <span
+                        className={`camp-insight score ${c.userScore?.score !== null && c.userScore?.score !== undefined ? "has-score" : "empty"}`}
+                        title={(c.userScore?.reasons || []).join("\n") || "Kişisel performans skorun"}
+                      >
+                        {c.userScore?.score !== null && c.userScore?.score !== undefined
+                          ? `Senin skorun: ${c.userScore.score}/100`
+                          : (c.userScore?.label || "Henüz kişisel veri yok")}
+                      </span>
+                    </div>
+                    <div className="camp-insight-actions">
+                      <button
+                        type="button"
+                        className={`btn tiny ${c.watched ? "subtle" : "ghost"}`}
+                        onClick={() => toggleWatch(c)}
+                      >
+                        <Icon name="bell" size={12} /> {c.watched ? "İzleniyor" : "İzle"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn tiny ghost"
+                        onClick={() => addCampaignToBoard(c)}
+                        title="Takip Panosu'na Keşif aşamasıyla ekle"
+                      >
+                        <Icon name="grid" size={12} /> Panoya ekle
+                      </button>
+                    </div>
+                  </div>
                 </article>
               );
             })
@@ -1278,6 +1737,14 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                       <Icon name="refresh" size={12} /> {rereadBusy ? "Okunuyor…" : "Kuralları yeniden oku"}
                     </button>
                   ) : null}
+                  <button
+                    type="button"
+                    className={`btn tiny ${selected.watched ? "subtle" : "ghost"}`}
+                    onClick={() => toggleWatch(selected)}
+                    title="Değişikliklerde Windows bildirimi almak için izle"
+                  >
+                    <Icon name="bell" size={12} /> {selected.watched ? "İzleniyor" : "İzle"}
+                  </button>
                   <button type="button" className={`camp-tool-btn ${selected.favorite ? "on" : ""}`} onClick={() => toggleFavorite(selected)} title={selected.favorite ? "Favorilerden çıkar" : "Favorilere ekle"}>
                     <Icon name="star" size={14} />
                   </button>
@@ -1346,6 +1813,21 @@ Kaynak: ${plan.sourceUrl || "-"}`;
                         <div>
                           <b>{rereadInfo.message}</b>
                           {rereadInfo.changes?.length ? <small>Değişen alanlar: {rereadInfo.changes.join(", ")}</small> : null}
+                          {rereadInfo.diff ? (
+                            <div style={{ marginTop: 6 }}>
+                              <button
+                                type="button"
+                                className="btn tiny subtle"
+                                onClick={() => setDiffModal({
+                                  title: `${selected.title} — kural farkı`,
+                                  subtitle: "Yeniden okuma öncesi ve sonrası",
+                                  diff: rereadInfo.diff,
+                                })}
+                              >
+                                Yan yana kural farkını aç
+                              </button>
+                            </div>
+                          ) : null}
                         </div>
                       </div>
                     ) : null}
@@ -1561,6 +2043,100 @@ Kaynak: ${plan.sourceUrl || "-"}`;
           )}
         </aside>
       </div>
+      </>
+      ) : null}
+
+      {viewTab === "board" ? (
+        <div className="board-wrap">
+          <section className="card panel board-summary-panel">
+            <div className="panel-head">
+              <h3><Icon name="grid" size={16} /> Kampanya takip panosu</h3>
+              <div className="camp-filter-head-actions">
+                <button type="button" className="btn tiny ghost" onClick={loadBoard} disabled={boardBusy}>
+                  <Icon name="refresh" size={12} /> Yenile
+                </button>
+                <button type="button" className="btn tiny subtle" onClick={() => setBoardCsvOpen((v) => !v)}>
+                  <Icon name="upload" size={12} /> CSV içe aktar
+                </button>
+              </div>
+            </div>
+            <p className="panel-copy">
+              Aşamalar: Keşif → Kuyrukta → Kesildi → Yüklendi → Ödeme bekleniyor → Ödendi / Reddedildi.
+              Yayın linki, görüntülenme ve ödemeyi sen girersin; “Senin skorun” bu gerçek verilerden hesaplanır. Otomatik yükleme yoktur.
+            </p>
+            {board?.summary ? (
+              <div className="board-summary">
+                <Stat label="Toplam kart" value={board.summary.total} hint={`${board.summary.postedCount || 0} yayında`} />
+                <Stat
+                  label="Onay oranı"
+                  value={board.summary.approvalRate !== null && board.summary.approvalRate !== undefined ? `%${Math.round(board.summary.approvalRate * 100)}` : "—"}
+                  hint={`${board.summary.approvedCount || 0} uygun · ${board.summary.rejectedCount || 0} red`}
+                />
+                <Stat label="Toplam görüntülenme" value={compact(board.summary.totalViews || 0)} hint={`ort. ${compact(Math.round(board.summary.avgViews || 0))}`} />
+                <Stat label="Ödenen" value={`$${(board.summary.paidTotal || 0).toFixed(2)}`} hint="ödendi aşaması" />
+                <Stat label="Bekleyen ödeme" value={`$${(board.summary.pendingTotal || 0).toFixed(2)}`} hint="ödeme bekleniyor" />
+              </div>
+            ) : null}
+            <div className="board-manual-add">
+              <input
+                value={boardNewTitle}
+                onChange={(e) => setBoardNewTitle(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") addManualBoardCard(); }}
+                placeholder="Manuel kart ekle: kampanya adı yaz…"
+              />
+              <button type="button" className="btn subtle" onClick={addManualBoardCard} disabled={!boardNewTitle.trim()}>
+                <Icon name="plus" size={14} /> Keşif aşamasına ekle
+              </button>
+            </div>
+            {boardCsvOpen ? (
+              <div className="board-csv-box">
+                <textarea
+                  rows={4}
+                  value={boardCsv}
+                  onChange={(e) => setBoardCsv(e.target.value)}
+                  placeholder={"Kampanya; Link; Görüntülenme; Ödeme; Aşama\nÖrnek Kampanya; https://tiktok.com/@ben/video/123; 25000; 25; Yüklendi"}
+                  spellCheck={false}
+                />
+                <div className="camp-import-actions">
+                  <button type="button" className="btn primary" onClick={importBoardCsv} disabled={boardBusy || !boardCsv.trim()}>
+                    {boardBusy ? "Aktarılıyor…" : "CSV'yi içe aktar"}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {boardMsg ? <p className="data-message">{boardMsg}</p> : null}
+          </section>
+
+          <div className="board-grid">
+            {(board?.stages || []).map((stage) => {
+              const colItems = (board?.items || []).filter((i) => i.stage === stage.id);
+              return (
+                <div key={stage.id} className="board-col">
+                  <div className="board-col-head" style={{ borderTopColor: stage.color || "var(--accent)" }}>
+                    <span className="board-col-dot" style={{ background: stage.color || "#8b95a5" }} />
+                    <b>{stage.label}</b>
+                    <span className="board-count">{colItems.length}</span>
+                  </div>
+                  <div className="board-col-body">
+                    {colItems.length ? colItems.map((item) => (
+                      <BoardCard
+                        key={item.id}
+                        item={item}
+                        stages={board?.stages || []}
+                        onPatch={patchBoardItem}
+                        onRemove={removeBoardItem}
+                        onOpenCampaign={openCampaignById}
+                      />
+                    )) : <p className="board-empty">Boş</p>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <DiffModal modal={diffModal} onClose={() => setDiffModal(null)} />
     </div>
   );
 }

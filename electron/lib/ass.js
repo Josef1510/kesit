@@ -265,6 +265,10 @@ const STYLES = {
   },
 };
 
+/* TikTok / Reels dikey güvenli alan: üstte durum çubuğu, altta açıklama/menü,
+   sağda etkileşim butonları. Altyazıyı yukarı kaydırmak için oranlar kullanılır. */
+const SAFE_ZONE = { top: 0.14, bottom: 0.22, right: 0.14 };
+
 const ALIGNMENTS = {
   "top-left": 7,
   "top-center": 8,
@@ -372,6 +376,9 @@ function buildAss(clip, options = {}) {
     highlight = "",
     shadow: shadowOn = true,
     timeScale = 1,
+    safeZone = false,
+    safeZoneShiftCaptions = true,
+    ctaText = "",
   } = options;
 
   const base = STYLES[styleName] || STYLES.punch;
@@ -392,8 +399,17 @@ function buildAss(clip, options = {}) {
   const fontSize = Math.max(14, Math.round(height * style.size * clamp165(sizeScale)));
   const outline = Math.max(1, Math.round(height * style.outlineWidth));
   const shadow = Math.max(0, Math.round(height * style.shadow));
-  const marginV = isMiddle ? 0 : Math.round(height * (isTop ? 0.075 : 0.105));
+  const shift = Boolean(safeZone && safeZoneShiftCaptions);
+  const marginV = isMiddle ? 0 : Math.round(height * (isTop
+    ? (shift ? SAFE_ZONE.top + 0.02 : 0.075)
+    : (shift ? SAFE_ZONE.bottom + 0.02 : 0.105)));
   const marginH = Math.round(width * 0.055);
+  const marginL = marginH;
+  const marginR = shift ? Math.round(width * (SAFE_ZONE.right + 0.02)) : marginH;
+  const hookMarginV = Math.round(height * (shift ? SAFE_ZONE.top + 0.02 : 0.075));
+  const ctaMarginL = Math.round(width * 0.08);
+  const ctaMarginR = shift ? Math.round(width * (SAFE_ZONE.right + 0.04)) : Math.round(width * 0.08);
+  const ctaMarginV = Math.round(height * (shift ? SAFE_ZONE.bottom + 0.11 : 0.19));
   const alpha = alphaHex((style.opacity ?? 1) * clamp165(opacity));
   const primary = withAlpha(style.color, alpha);
   const back = style.box ? `&H${style.box}` : `&H80000000`;
@@ -409,9 +425,10 @@ function buildAss(clip, options = {}) {
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Default,${style.font},${fontSize},${primary},&H000000FF,${withAlpha(style.outline, "00")},${back},${style.bold},0,0,0,100,100,${style.spacing || 0},0,${style.box ? 3 : 1},${outline},${shadow},${alignment},${marginH},${marginH},${marginV},1`,
-    `Style: Hook,Arial,${Math.max(18, Math.round(height * 0.061))},${primary},&H000000FF,${withAlpha("000000", "00")},&H80000000,-1,0,0,0,100,100,0,0,1,${Math.max(2, Math.round(height * 0.0055))},${Math.max(1, Math.round(height * 0.002))},8,${marginH},${marginH},${Math.round(height * 0.075)},1`,
-    `Style: Outro,Arial,${Math.max(20, Math.round(height * 0.07))},${primary},&H000000FF,${withAlpha("000000", "00")},&H80000000,-1,0,0,0,100,100,0,0,1,${Math.max(2, Math.round(height * 0.007))},${Math.max(1, Math.round(height * 0.002))},5,${marginH},${marginH},0,1`,
+    `Style: Default,${style.font},${fontSize},${primary},&H000000FF,${withAlpha(style.outline, "00")},${back},${style.bold},0,0,0,100,100,${style.spacing || 0},0,${style.box ? 3 : 1},${outline},${shadow},${alignment},${marginL},${marginR},${marginV},1`,
+    `Style: Hook,Arial,${Math.max(18, Math.round(height * 0.061))},${primary},&H000000FF,${withAlpha("000000", "00")},&H80000000,-1,0,0,0,100,100,0,0,1,${Math.max(2, Math.round(height * 0.0055))},${Math.max(1, Math.round(height * 0.002))},8,${marginL},${marginR},${hookMarginV},1`,
+    `Style: Outro,Arial,${Math.max(20, Math.round(height * 0.07))},${primary},&H000000FF,${withAlpha("000000", "00")},&H80000000,-1,0,0,0,100,100,0,0,1,${Math.max(2, Math.round(height * 0.007))},${Math.max(1, Math.round(height * 0.002))},5,${marginL},${marginR},0,1`,
+    `Style: Cta,Arial,${Math.max(16, Math.round(height * 0.034))},&H00FFFFFF,&H000000FF,&H00181818,&HC0181818,-1,0,0,0,100,100,0,0,3,4,0,2,${ctaMarginL},${ctaMarginR},${ctaMarginV},1`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -487,6 +504,11 @@ function buildAss(clip, options = {}) {
     events.push(`Dialogue: 3,${assTime(outroStart)},${assTime(outroEnd)},Outro,,0,0,0,,{\\fad(260,240)}${escapeAss(outroText)}`);
   }
 
+  const ctaClean = cleanText(ctaText || "").replace(/[{}\\]/g, " ").replace(/\s{2,}/g, " ").trim();
+  if (ctaClean && dur > 1.2) {
+    events.push(`Dialogue: 4,${assTime(0.3)},${assTime(Math.max(0.5, dur - 0.3))},Cta,,0,0,0,,{\\fad(180,220)}${escapeAss(ctaClean)}`);
+  }
+
   return `${header.join("\n")}\n${events.join("\n")}\n`;
 }
 
@@ -497,7 +519,7 @@ function clamp165(value) {
 }
 
 function escapeAss(text) {
-  return text.replace(/&/g, "＆").replace(/</g, "＜").replace(/>/g, "＞");
+  return String(text ?? "").replace(/&/g, "＆").replace(/</g, "＜").replace(/>/g, "＞");
 }
 
 function targetSize(aspect, shortSide) {
@@ -509,4 +531,4 @@ function targetSize(aspect, shortSide) {
   return { width: Math.round(shortSide / 2) * 2, height: Math.round((shortSide / ratio) / 2) * 2 };
 }
 
-module.exports = { buildAss, targetSize, assTime, STYLES };
+module.exports = { buildAss, targetSize, assTime, STYLES, SAFE_ZONE };

@@ -15,11 +15,19 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
+const {
+  atomicWriteJson,
+  protectAccountRecord,
+  revealAccountRecord,
+  isEncrypted,
+  encryptionStatus,
+} = require("./storage-safe");
 
 let appRef = null;
 try { appRef = require("electron").app; } catch {}
 
 function accountsFile() {
+  if (process.env.KESIT_USER_DATA_DIR) return path.join(process.env.KESIT_USER_DATA_DIR, "accounts.json");
   const base = appRef && typeof appRef.getPath === "function"
     ? appRef.getPath("userData")
     : path.join(process.env.TEMP || process.cwd(), "kesit-accounts");
@@ -34,30 +42,92 @@ const EMPTY = {
   activeProfileId: "",
 };
 
-function read() {
-  try {
-    const raw = fs.readFileSync(accountsFile(), "utf8");
-    const data = raw.trim() ? JSON.parse(raw) : null;
-    if (!data || typeof data !== "object") return { ...EMPTY };
-    return {
-      ai: Array.isArray(data.ai) ? data.ai : [],
-      publish: Array.isArray(data.publish) ? data.publish : [],
-      browser: Array.isArray(data.browser) ? data.browser : [],
-      profiles: Array.isArray(data.profiles) ? data.profiles : [],
-      activeProfileId: String(data.activeProfileId || ""),
-    };
-  } catch {
-    return { ...EMPTY };
+const KINDS = ["ai", "publish", "browser", "profiles"];
+
+function emptyData() {
+  return { ai: [], publish: [], browser: [], profiles: [], activeProfileId: "" };
+}
+
+function normalize(raw, mapper) {
+  const out = emptyData();
+  if (!raw || typeof raw !== "object") return out;
+  for (const kind of KINDS) {
+    const arr = Array.isArray(raw[kind]) ? raw[kind] : [];
+    out[kind] = mapper ? arr.map(mapper) : arr.map((x) => ({ ...x }));
   }
+  out.activeProfileId = String(raw.activeProfileId || "");
+  return out;
+}
+
+/* Diskteki kayıtta düz metin anahtar veya eski yerel fallback şifresi var mı? */
+function needsMigration(raw) {
+  const st = encryptionStatus();
+  for (const kind of KINDS) {
+    const arr = Array.isArray(raw?.[kind]) ? raw[kind] : [];
+    for (const item of arr) {
+      for (const field of ["apiKey", "token", "password", "cookie"]) {
+        const val = item?.[field];
+        if (typeof val !== "string" || !val) continue;
+        if (!isEncrypted(val)) return true;
+        if (st.available && val.startsWith("enc:v1l:")) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function persist(data) {
+  const protectedData = normalize(data || EMPTY, (item) => protectAccountRecord(item));
+  atomicWriteJson(accountsFile(), protectedData, { backup: true, maxBackups: 10 });
+  return data;
+}
+
+function read() {
+  let raw = null;
+  try {
+    const text = fs.readFileSync(accountsFile(), "utf8");
+    raw = text.trim() ? JSON.parse(text) : null;
+  } catch {
+    return emptyData();
+  }
+  if (!raw || typeof raw !== "object") return emptyData();
+  const revealed = normalize(raw, (item) => revealAccountRecord(item));
+  if (needsMigration(raw)) {
+    try { persist(revealed); } catch { /* göç başarısızsa bellekte çözülmüş hâli kullanılır */ }
+  }
+  return revealed;
 }
 
 function write(data) {
-  const file = accountsFile();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const part = `${file}.part`;
-  fs.writeFileSync(part, JSON.stringify(data || EMPTY, null, 2), "utf8");
-  fs.renameSync(part, file);
-  return data;
+  return persist(data);
+}
+
+function securityStatus() {
+  const st = encryptionStatus();
+  let encryptedSecrets = 0;
+  let totalSecrets = 0;
+  try {
+    const raw = JSON.parse(fs.readFileSync(accountsFile(), "utf8"));
+    for (const kind of KINDS) {
+      for (const item of Array.isArray(raw?.[kind]) ? raw[kind] : []) {
+        for (const field of ["apiKey", "token", "password", "cookie"]) {
+          if (typeof item?.[field] === "string" && item[field]) {
+            totalSecrets += 1;
+            if (isEncrypted(item[field])) encryptedSecrets += 1;
+          }
+        }
+      }
+    }
+  } catch { /* dosya yok */ }
+  return {
+    ...st,
+    encryptedSecrets,
+    totalSecrets,
+    allEncrypted: totalSecrets === encryptedSecrets,
+    label: st.available
+      ? (process.platform === "win32" ? "Windows DPAPI ile şifreli" : "Sistem anahtarlığı ile şifreli")
+      : "Yerel AES-256 şifreleme (sistem kasası kullanılamıyor)",
+  };
 }
 
 function uid(prefix) {
@@ -76,8 +146,22 @@ function upsert(kind, item) {
   clean.id = clean.id || uid(kind);
   clean.createdAt = clean.createdAt || new Date().toISOString();
   const index = data[kind].findIndex((x) => x.id === clean.id);
-  if (index >= 0) data[kind][index] = { ...data[kind][index], ...clean };
-  else data[kind].push(clean);
+  if (index >= 0) {
+    const prev = data[kind][index];
+    /* Boş bırakılan API anahtarı mevcut kaydı silmesin (clearApiKey:true açıkça isterse siler). */
+    if (clean.clearApiKey === true) {
+      clean.apiKey = "";
+    } else if ((clean.apiKey === undefined || clean.apiKey === "") && prev.apiKey) {
+      clean.apiKey = prev.apiKey;
+    }
+    for (const secretField of ["token", "password", "cookie"]) {
+      if (clean[secretField] === "" && prev[secretField]) clean[secretField] = prev[secretField];
+    }
+    delete clean.clearApiKey;
+    data[kind][index] = { ...prev, ...clean };
+  } else {
+    data[kind].push(clean);
+  }
   if (kind === "profiles" && !data.activeProfileId) data.activeProfileId = clean.id;
   write(data);
   return clean;
@@ -180,5 +264,5 @@ function validateLocal(kind, item) {
 
 module.exports = {
   read, write, list, upsert, remove, setActive, activeProfile, testAccount, validateLocal,
-  accountsFile,
+  accountsFile, securityStatus,
 };

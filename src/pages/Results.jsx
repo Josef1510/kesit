@@ -42,7 +42,19 @@ function SafeImg({ src, alt, className = "", fallback = "K" }) {
   return <img className={className} src={src} alt={alt || ""} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
-export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace, onOpenLink, onFixRules, onRefreshMeta, onDeliveryStatus, onDeliveryNote }) {
+function shieldClass(check) {
+  if (!check) return "pass";
+  if (check.verdict === "fail" || (!check.ok && check.verdict !== "review")) return "fail";
+  if (check.verdict === "review") return "review";
+  return "pass";
+}
+
+function shieldLabel(check) {
+  if (!check) return "";
+  return check.verdictLabel || (check.verdict === "review" ? "Elle kontrol" : check.ok ? "Geçti" : "Kaldı");
+}
+
+export default function Results({ result, settings, onOpenClip, onReveal, onExport, onKit, kitBusy, onNewVideo, onProjects, exporting, onEdit, onDelete, onManual, onScenes, onBulkReplace, onOpenLink, onFixRules, fixRulesBusy, onUpdateSettings, onClipUpdated, onRefreshMeta, onDeliveryStatus, onDeliveryNote }) {
   const clips = useMemo(
     () => [...(result.clips || [])].sort((a, b) => (b.score || 0) - (a.score || 0)),
     [result.clips]
@@ -64,6 +76,86 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
   const [captionCopied, setCaptionCopied] = useState(null);
   const [captionData, setCaptionData] = useState(null);
   const [metaBusy, setMetaBusy] = useState(false);
+  const [safeZonePreview, setSafeZonePreview] = useState(settings?.safeZone !== false);
+  const [cleanupUi, setCleanupUi] = useState({
+    forIndex: null,
+    items: [],
+    hook: null,
+    minSilence: Number(settings?.cleanupMinSilence) || 0.8,
+    moveHook: true,
+    busy: false,
+    applying: false,
+    ok: true,
+    message: "",
+  });
+  const [cleanupNotes, setCleanupNotes] = useState({});
+
+  const runCleanupPreview = async (clipIndex, minSilenceValue) => {
+    const api = window.kesit;
+    if (!api?.cleanupPreview || !result.projectDir) return;
+    const ms = Number(minSilenceValue) || 0.8;
+    setCleanupUi((prev) => ({ ...prev, forIndex: clipIndex, minSilence: ms, busy: true, ok: true, message: "" }));
+    try {
+      const res = await api.cleanupPreview(result.projectDir, clipIndex, { minSilence: ms });
+      setCleanupUi((prev) => {
+        if (prev.forIndex !== clipIndex) return prev;
+        if (!res?.ok) return { ...prev, busy: false, ok: false, message: res?.message || "Tarama yapılamadı." };
+        return {
+          ...prev,
+          busy: false,
+          ok: true,
+          items: Array.isArray(res.items) ? res.items : [],
+          hook: res.hook || null,
+          moveHook: Boolean(res.hook),
+          message: res.message || "",
+        };
+      });
+    } catch (error) {
+      setCleanupUi((prev) => (prev.forIndex === clipIndex
+        ? { ...prev, busy: false, ok: false, message: error?.message || "Tarama yapılamadı." }
+        : prev));
+    }
+  };
+
+  const toggleCleanupPanel = (clip) => {
+    if (cleanupUi.forIndex === clip.index) {
+      if (!cleanupUi.applying) setCleanupUi((prev) => ({ ...prev, forIndex: null }));
+      return;
+    }
+    setCleanupUi((prev) => ({
+      ...prev,
+      forIndex: clip.index,
+      items: [],
+      hook: null,
+      moveHook: true,
+      message: "",
+      busy: true,
+    }));
+    runCleanupPreview(clip.index, cleanupUi.minSilence);
+  };
+
+  const applyCleanup = async (clip) => {
+    const api = window.kesit;
+    if (!api?.cleanupApply || !result.projectDir || cleanupUi.applying) return;
+    setCleanupUi((prev) => ({ ...prev, applying: true, ok: true, message: "" }));
+    try {
+      const res = await api.cleanupApply(result.projectDir, clip.index, {
+        items: cleanupUi.items,
+        moveHook: Boolean(cleanupUi.moveHook && cleanupUi.hook),
+        hookStart: cleanupUi.hook?.start ?? null,
+        options: { minSilence: Number(cleanupUi.minSilence) || 0.8 },
+      });
+      if (!res?.ok) {
+        setCleanupUi((prev) => ({ ...prev, applying: false, ok: false, message: res?.message || "Kesim uygulanamadı." }));
+        return;
+      }
+      onClipUpdated?.(res.clip, res.message);
+      setCleanupNotes((prev) => ({ ...prev, [clip.index]: res.message || "Kesim uygulandı." }));
+      setCleanupUi((prev) => ({ ...prev, forIndex: null, applying: false, items: [] }));
+    } catch (error) {
+      setCleanupUi((prev) => ({ ...prev, applying: false, ok: false, message: error?.message || "Kesim uygulanamadı." }));
+    }
+  };
 
   useEffect(() => {
     let alive = true;
@@ -613,6 +705,35 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
         ) : null}
       </div>
 
+      <div className="shield-toolbar card">
+        <div className="shield-toolbar-left">
+          <Icon name="shield" size={16} />
+          <div>
+            <b>Reddetme Kalkanı 2.0</b>
+            <small>Skor 0–100 · Geçti / Elle kontrol / Kaldı · güvenli alan ve -14 LUFS ses kontrolü</small>
+          </div>
+        </div>
+        <div className="shield-toolbar-controls">
+          <label className="shield-toggle" title="Kartlarda TikTok/Reels arayüzünün kaplayacağı bölgeleri gösterir">
+            <input type="checkbox" checked={safeZonePreview} onChange={(e) => setSafeZonePreview(e.target.checked)} />
+            <span>Güvenli alan çerçevesi</span>
+          </label>
+          <label className="shield-toggle" title="Yeniden render edilen kliplerde altyazı ve logoyu alt/üst arayüz çubuklarından yukarı kaydırır">
+            <input
+              type="checkbox"
+              checked={settings?.safeZone !== false && settings?.safeZoneShiftCaptions !== false}
+              onChange={(e) => onUpdateSettings?.({ safeZone: true, safeZoneShiftCaptions: e.target.checked })}
+            />
+            <span>Altyazıyı güvenli alana kaydır</span>
+          </label>
+          {onFixRules ? (
+            <button type="button" className="btn tiny primary" onClick={() => onFixRules()} disabled={fixRulesBusy} title="Kaldı veya Elle kontrol durumundaki klipleri otomatik düzeltir">
+              <Icon name="shield" size={13} /> {fixRulesBusy ? "Düzeltiliyor…" : "Kurallara uygun düzelt"}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
       <div className="clip-grid">
         {clips.map((clip, index) => (
           <article
@@ -629,6 +750,19 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
               <span className="result-rank">{index + 1}</span>
               <span className="result-score"><Icon name="spark" size={11} /> {Math.round((clip.score || 0) * 10) / 10}</span>
               <span className="result-play"><Icon name="play" size={20} /></span>
+              {safeZonePreview ? (
+                <span className="safe-zone-overlay" aria-hidden="true">
+                  <span className="safe-zone-box" />
+                  <span className="safe-zone-tag">Güvenli alan</span>
+                </span>
+              ) : null}
+              {clip.campaignRuleCheck ? (
+                <span className={`shield-chip ${shieldClass(clip.campaignRuleCheck)}`}>
+                  <Icon name="shield" size={10} />
+                  {shieldLabel(clip.campaignRuleCheck)}
+                  {Number.isFinite(clip.campaignRuleCheck.score) ? ` ${Math.round(clip.campaignRuleCheck.score)}` : ""}
+                </span>
+              ) : null}
               <span className="result-duration">{fmtDuration(clip.duration)}</span>
             </button>
 
@@ -673,23 +807,45 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
                 <div className="result-keywords"><span>Etiket:</span> {clip.tags.slice(0, 8).join(", ")}</div>
               ) : null}
               {clip.campaignRuleCheck ? (
-                <div className={`clip-rule-check ${clip.campaignRuleCheck.ok ? "ok" : "warn"}`}>
-                  <Icon name={clip.campaignRuleCheck.ok ? "check" : "alert"} size={12} />
-                  <span>{clip.campaignRuleCheck.ok ? "Kampanya kurallarına uygun" : (clip.campaignRuleCheck.notes || []).join(" · ")}</span>
+                <div className={`clip-rule-check shield-box ${shieldClass(clip.campaignRuleCheck)}`}>
+                  <div className="shield-box-head">
+                    <Icon name={shieldClass(clip.campaignRuleCheck) === "pass" ? "check" : "shield"} size={12} />
+                    <span>{shieldLabel(clip.campaignRuleCheck)}</span>
+                    {Number.isFinite(clip.campaignRuleCheck.score) ? (
+                      <b className="shield-score">{Math.round(clip.campaignRuleCheck.score)}/100</b>
+                    ) : null}
+                  </div>
+                  {clip.campaignRuleCheck.notes?.length ? (
+                    <small>{clip.campaignRuleCheck.notes.slice(0, 4).join(" · ")}</small>
+                  ) : null}
+                  {clip.normalizedAudio ? <small className="shield-audio-ok">Ses -14 LUFS / -1 dBTP</small> : null}
                 </div>
               ) : null}
+              {cleanupNotes[clip.index] ? <p className="cleanup-note-ok">{cleanupNotes[clip.index]}</p> : null}
               <div className="result-buttons">
                 <button type="button" className="btn tiny" onClick={() => onOpenClip(clip)}>
                   <Icon name="play" size={13} /> Oynat
                 </button>
-                {clip.campaignRuleCheck && !clip.campaignRuleCheck.ok && onFixRules ? (
+                {onFixRules ? (
                   <button
                     type="button"
-                    className="btn tiny primary"
+                    className={`btn tiny ${clip.campaignRuleCheck && shieldClass(clip.campaignRuleCheck) !== "pass" ? "primary" : "subtle"}`}
                     onClick={() => onFixRules(clip.index)}
-                    title="Başlık, açıklama, hashtag, etiket ve süreyi kampanya kuralına göre düzelt"
+                    disabled={fixRulesBusy}
+                    title="Başlık, açıklama, hashtag, @mention, süre, en-boy, CTA/logo ve sesi kurallara göre düzelt"
                   >
-                    <Icon name="spark" size={13} /> Kuralı düzelt
+                    <Icon name="shield" size={13} /> Kurallara uygun düzelt
+                  </button>
+                ) : null}
+                {result.projectDir ? (
+                  <button
+                    type="button"
+                    className={`btn tiny ${cleanupUi.forIndex === clip.index ? "primary" : "subtle"}`}
+                    onClick={() => toggleCleanupPanel(clip)}
+                    disabled={cleanupUi.applying}
+                    title="Türkçe dolgu kelimeleri ve uzun sessizlikleri listele; seçtiklerini kes"
+                  >
+                    <Icon name="scissors" size={13} /> Dolgu/Sessizlik
                   </button>
                 ) : null}
                 {onEdit ? (
@@ -739,6 +895,102 @@ export default function Results({ result, settings, onOpenClip, onReveal, onExpo
                   </button>
                 ) : null}
               </div>
+
+              {cleanupUi.forIndex === clip.index ? (
+                <div className="cleanup-panel">
+                  <div className="cleanup-panel-head">
+                    <b><Icon name="scissors" size={13} /> Dolgu ve sessizlik kesici</b>
+                    <label className="cleanup-ms">
+                      <span>Min. sessizlik</span>
+                      <input
+                        type="number"
+                        min="0.3"
+                        max="5"
+                        step="0.1"
+                        value={cleanupUi.minSilence}
+                        disabled={cleanupUi.busy || cleanupUi.applying}
+                        onChange={(e) => setCleanupUi((prev) => ({ ...prev, minSilence: e.target.value }))}
+                        onBlur={() => { if (!cleanupUi.busy && !cleanupUi.applying) runCleanupPreview(clip.index, cleanupUi.minSilence); }}
+                      />
+                      sn
+                    </label>
+                    <button
+                      type="button"
+                      className="btn tiny ghost"
+                      disabled={cleanupUi.busy || cleanupUi.applying}
+                      onClick={() => runCleanupPreview(clip.index, cleanupUi.minSilence)}
+                    >
+                      {cleanupUi.busy ? "Taranıyor…" : "Yeniden tara"}
+                    </button>
+                  </div>
+
+                  {cleanupUi.message ? (
+                    <p className={`cleanup-msg ${cleanupUi.ok ? "" : "err"}`}>{cleanupUi.message}</p>
+                  ) : null}
+
+                  {cleanupUi.busy ? (
+                    <p className="cleanup-msg">Transkript kelime zamanları taranıyor…</p>
+                  ) : cleanupUi.items.length ? (
+                    <>
+                      <div className="cleanup-quick">
+                        <span>
+                          {cleanupUi.items.filter((i) => i.enabled !== false).length} açık · ~
+                          {cleanupUi.items.filter((i) => i.enabled !== false).reduce((s, i) => s + (Number(i.duration) || 0), 0).toFixed(1)} sn
+                        </span>
+                        <button type="button" className="link-btn" onClick={() => setCleanupUi((prev) => ({ ...prev, items: prev.items.map((i) => ({ ...i, enabled: true })) }))}>Tümünü aç</button>
+                        <button type="button" className="link-btn" onClick={() => setCleanupUi((prev) => ({ ...prev, items: prev.items.map((i) => ({ ...i, enabled: false })) }))}>Tümünü kapat</button>
+                      </div>
+                      <div className="cleanup-list">
+                        {cleanupUi.items.map((item) => (
+                          <label key={item.id} className={`cleanup-item ${item.enabled !== false ? "on" : ""}`}>
+                            <input
+                              type="checkbox"
+                              checked={item.enabled !== false}
+                              onChange={() => setCleanupUi((prev) => ({
+                                ...prev,
+                                items: prev.items.map((x) => (x.id === item.id ? { ...x, enabled: x.enabled === false } : x)),
+                              }))}
+                            />
+                            <span className={`cleanup-kind ${item.kind}`}>{item.kind === "filler" ? "Dolgu" : "Sessizlik"}</span>
+                            <span className="cleanup-label">{item.label}</span>
+                            <small>{Number(item.start).toFixed(1)}–{Number(item.end).toFixed(1)} sn</small>
+                          </label>
+                        ))}
+                      </div>
+                    </>
+                  ) : !cleanupUi.message ? (
+                    <p className="cleanup-msg">Dolgu kelimesi veya eşik üstü sessizlik bulunamadı.</p>
+                  ) : null}
+
+                  {cleanupUi.hook?.text ? (
+                    <label className="cleanup-hook">
+                      <input
+                        type="checkbox"
+                        checked={cleanupUi.moveHook}
+                        onChange={(e) => setCleanupUi((prev) => ({ ...prev, moveHook: e.target.checked }))}
+                      />
+                      <span>
+                        <b>Önerilen kancayı ilk 2,5 sn'ye taşı:</b> “{cleanupUi.hook.text}”
+                      </span>
+                    </label>
+                  ) : null}
+
+                  <div className="cleanup-actions">
+                    <button
+                      type="button"
+                      className="btn tiny primary"
+                      disabled={cleanupUi.busy || cleanupUi.applying || (!cleanupUi.items.some((i) => i.enabled !== false) && !(cleanupUi.moveHook && cleanupUi.hook))}
+                      onClick={() => applyCleanup(clip)}
+                    >
+                      <Icon name="check" size={12} />
+                      {cleanupUi.applying ? "Kesiliyor ve birleştiriliyor…" : `Seçilen kesimleri uygula (${cleanupUi.items.filter((i) => i.enabled !== false).length})`}
+                    </button>
+                    <button type="button" className="btn tiny ghost" disabled={cleanupUi.applying} onClick={() => setCleanupUi((prev) => ({ ...prev, forIndex: null }))}>
+                      Kapat
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           </article>
         ))}

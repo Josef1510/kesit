@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Icon from "../lib/icons.jsx";
-import { checkClipRules } from "../lib/campaign-helpers.js";
+import { checkClipRules, fixClipMetadata } from "../lib/campaign-helpers.js";
 import "../editor.css";
 
 function fmtSec(value) {
@@ -45,7 +45,7 @@ function suggestTitles(title, words) {
   ].map((item) => item.slice(0, 100));
 }
 
-function normSegments(input, minBound, maxBound, fallbackStart, fallbackEnd) {
+function normSegments(input, minBound, maxBound, fallbackStart, fallbackEnd, preserveOrder = false) {
   const raw = Array.isArray(input) && input.length ? input : [{ start: fallbackStart, end: fallbackEnd }];
   const segs = raw
     .map((s) => {
@@ -53,8 +53,12 @@ function normSegments(input, minBound, maxBound, fallbackStart, fallbackEnd) {
       const end = clamp(Number(s?.end), minBound, maxBound);
       return { start, end };
     })
-    .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end - s.start >= 0.25)
-    .sort((a, b) => a.start - b.start || a.end - b.end);
+    .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end - s.start >= 0.25);
+  if (preserveOrder) {
+    if (segs.length) return segs.map((s) => ({ ...s }));
+  } else {
+    segs.sort((a, b) => a.start - b.start || a.end - b.end);
+  }
   const merged = [];
   for (const seg of segs) {
     const prev = merged[merged.length - 1];
@@ -102,11 +106,13 @@ function normalizeEdit(clip, minBound, maxBound) {
   const start = clamp(Number(clip?.start) || 0, minBound, maxBound);
   const end = clamp(Number(clip?.end) || start + (Number(clip?.duration) || 1), start + 0.5, maxBound);
   const words = Array.isArray(clip?.words) ? clip.words : [];
-  const segments = normSegments(clip?.segments, minBound, maxBound, start, end);
+  const preserveSegmentOrder = Boolean(clip?.preserveSegmentOrder || clip?.preserveOrder);
+  const segments = normSegments(clip?.segments, minBound, maxBound, start, end, preserveSegmentOrder);
   return {
     start: segments[0]?.start ?? start,
     end: segments[segments.length - 1]?.end ?? end,
     segments,
+    preserveSegmentOrder,
     removedWords: uniqSorted((Array.isArray(clip?.removedWords) ? clip.removedWords : [])).filter((i) => i < words.length),
     captionTiming: clamp(Number.isFinite(clip?.captionTiming) ? clip.captionTiming : 0, -0.5, 0.5),
     captions: clip?.captions !== false,
@@ -117,10 +123,15 @@ function normalizeEdit(clip, minBound, maxBound) {
     coverTime: Number.isFinite(Number(clip?.coverTime)) ? Number(clip.coverTime) : null,
     speed: clamp(Number(clip?.speed) || 1, 0.5, 2),
     coverTitleText: typeof clip?.coverTitleText === "string" ? clip.coverTitleText : "",
+    overlayCta: typeof clip?.overlayCta === "string" ? clip.overlayCta : "",
+    ctaApplied: clip?.ctaApplied !== false,
+    safeZone: clip?.safeZone !== undefined ? Boolean(clip.safeZone) : true,
+    safeZoneShiftCaptions: clip?.safeZoneShiftCaptions !== false,
+    aspect: clip?.aspect || "",
   };
 }
 
-export default function Editor({ clip, projectDir, api, onBack, onDone, busy, setBusy, sourceDuration, rules }) {
+export default function Editor({ clip, projectDir, api, onBack, onDone, busy, setBusy, sourceDuration, rules, settings, onUpdateSettings }) {
   const videoRef = useRef(null);
   const timelineRef = useRef(null);
   const words = useMemo(() => (Array.isArray(clip?.words) ? clip.words : []), [clip]);
@@ -144,6 +155,7 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
   const [zoom, setZoom] = useState(1);
   const [snapOn, setSnapOn] = useState(true);
   const [suggestions, setSuggestions] = useState([]);
+  const [showSafeZone, setShowSafeZone] = useState(settings?.safeZone !== false);
   const historyRef = useRef([]);
 
   const applyEdit = (updater) => {
@@ -152,7 +164,7 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
       if (historyRef.current.length > 60) historyRef.current.shift();
       const prev = prevState;
       const next = typeof updater === "function" ? updater(prev) : { ...prev, ...updater };
-      const segs = normSegments(next.segments || prev.segments, minBound, maxBound, next.start ?? prev.start, next.end ?? prev.end);
+      const segs = normSegments(next.segments || prev.segments, minBound, maxBound, next.start ?? prev.start, next.end ?? prev.end, Boolean(next.preserveSegmentOrder ?? prev.preserveSegmentOrder));
       next.segments = segs;
       next.start = segs[0].start;
       next.end = segs[segs.length - 1].end;
@@ -188,27 +200,49 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
       title: edit.title,
       description: edit.description,
       hashtags: parseTags(edit.hashtagsText),
+      tags: parseTags(edit.tagsText),
       duration,
       start: edit.start,
       end: edit.end,
-    }, rules)
-    : null), [rules, edit.title, edit.description, edit.hashtagsText, duration, edit.start, edit.end]);
+      overlayCta: edit.overlayCta,
+      ctaApplied: edit.ctaApplied,
+      logoApplied: Boolean(clip?.logoApplied || clip?.watermark),
+      watermark: Boolean(clip?.watermark || clip?.logoApplied),
+      music: Boolean(clip?.music || clip?.musicApplied),
+      aspect: edit.aspect || clip?.aspect || "",
+      width: clip?.width,
+      height: clip?.height,
+    }, { ...rules, enabled: true })
+    : null), [rules, edit.title, edit.description, edit.hashtagsText, edit.tagsText, edit.overlayCta, edit.ctaApplied, edit.aspect, duration, edit.start, edit.end, clip]);
 
   const autoFixRules = () => {
-    if (!liveCheck) return;
-    const extraTags = (liveCheck.missingHashtags || []).map((t) => (String(t).startsWith("#") ? t : `#${t}`));
-    const tags = [...new Set([...parseTags(edit.hashtagsText), ...extraTags])];
-    const missingWords = (liveCheck.missingKeywords || []).slice(0, 6);
-    const description = missingWords.length
-      ? [String(edit.description || "").trim(), missingWords.join(" · ")].filter(Boolean).join(" ").slice(0, 620)
-      : edit.description;
-    const metaTags = [...new Set([...parseTags(edit.tagsText), ...missingWords])].slice(0, 12);
-    applyEdit({ hashtagsText: tags.join(", "), tagsText: metaTags.join(", "), description });
-    setStatus({ kind: "ok", text: "Eksik hashtag ve anahtar kelimeler eklendi; kaydetmek için yeniden render et." });
+    if (!rules) return;
+    const fixed = fixClipMetadata({
+      ...clip,
+      title: edit.title,
+      description: edit.description,
+      hashtags: parseTags(edit.hashtagsText),
+      tags: parseTags(edit.tagsText),
+      duration,
+      start: edit.start,
+      end: edit.end,
+      overlayCta: edit.overlayCta,
+      ctaApplied: edit.ctaApplied,
+    }, { ...rules, enabled: true });
+    const overlayCta = edit.overlayCta || String(rules.ctaText || "");
+    applyEdit({
+      title: fixed.title,
+      description: fixed.description,
+      hashtagsText: (fixed.hashtags || []).join(", "),
+      tagsText: (fixed.tags || []).join(", "),
+      overlayCta,
+      ctaApplied: overlayCta ? true : edit.ctaApplied,
+    });
+    setStatus({ kind: "ok", text: "Metin, hashtag, etiket, kalıp ve etiketler kurallara göre onarıldı; kaydetmek için yeniden render et." });
   };
   const removedCount = edit.removedWords.length;
   // Map current preview playback (existing rendered file) to source time using ORIGINAL clip segments/speed.
-  const originalSegments = normSegments(clip?.segments, 0, Number.MAX_SAFE_INTEGER, baseStart, baseEnd);
+  const originalSegments = normSegments(clip?.segments, 0, Number.MAX_SAFE_INTEGER, baseStart, baseEnd, Boolean(clip?.preserveSegmentOrder || clip?.preserveOrder));
   const originalSpeed = Number(clip?.speed) || 1;
   const sourcePlayTime = outputToSourceTime(originalSegments, currentTime, originalSpeed);
   const absPlayTime = Number.isFinite(sourcePlayTime) ? sourcePlayTime : (baseStart + (Number(currentTime) || 0) * originalSpeed);
@@ -427,8 +461,10 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
       applyEdit((prev) => {
         const segs = prev.segments.map((s, i) => {
           if (i !== drag.segIndex) return s;
-          if (drag.kind === "start") return { ...s, start: clamp(t, (prev.segments[i - 1]?.end ?? minBound), s.end - 0.25) };
-          if (drag.kind === "end") return { ...s, end: clamp(t, s.start + 0.25, (prev.segments[i + 1]?.start ?? maxBound)) };
+          const lo = prev.preserveSegmentOrder ? minBound : (prev.segments[i - 1]?.end ?? minBound);
+          const hi = prev.preserveSegmentOrder ? maxBound : (prev.segments[i + 1]?.start ?? maxBound);
+          if (drag.kind === "start") return { ...s, start: clamp(t, Math.min(lo, s.end - 0.25), s.end - 0.25) };
+          if (drag.kind === "end") return { ...s, end: clamp(t, s.start + 0.25, Math.max(hi, s.start + 0.25)) };
           return s;
         });
         return { ...prev, segments: segs };
@@ -444,7 +480,7 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
   const toPct = (t) => `${clamp(((Number(t) - minBound) / timelineWidth) * 100, 0, 100)}%`;
 
   const handleRender = async () => {
-    const segs = normSegments(edit.segments, minBound, maxBound, edit.start, edit.end);
+    const segs = normSegments(edit.segments, minBound, maxBound, edit.start, edit.end, Boolean(edit.preserveSegmentOrder));
     const outDur = segmentsDuration(segs) / Math.max(0.25, Number(edit.speed) || 1);
     if (!(outDur > 0.5)) {
       setStatus({ kind: "err", text: "Klip en az 0.5 saniye olmalı." });
@@ -457,6 +493,7 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
         start: Number(segs[0].start),
         end: Number(segs[segs.length - 1].end),
         segments: segs,
+        preserveOrder: Boolean(edit.preserveSegmentOrder),
         removedWords: edit.removedWords,
         captionTiming: Number(edit.captionTiming) || 0,
         captions: Boolean(edit.captions),
@@ -467,6 +504,11 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
         coverTime: Number.isFinite(Number(edit.coverTime)) ? Number(edit.coverTime) : null,
         coverTitleText: String(edit.coverTitleText || "").trim(),
         speed: Number(edit.speed) || 1,
+        overlayCta: String(edit.overlayCta || ""),
+        ctaApplied: edit.overlayCta ? true : edit.ctaApplied !== false,
+        safeZone: Boolean(edit.safeZone),
+        safeZoneShiftCaptions: Boolean(edit.safeZoneShiftCaptions),
+        ...(edit.aspect ? { aspect: edit.aspect } : {}),
       };
       const res = await api.rerenderClip(projectDir, clip.index, payload);
       if (!res?.ok) {
@@ -525,20 +567,19 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
       {status.text ? <p className={`ed-status ${status.kind}`}>{status.text}</p> : null}
 
       {liveCheck ? (
-        <div className={`ed-rule-check ${liveCheck.ok ? "ok" : "warn"}`}>
+        <div className={`ed-rule-check ${liveCheck.verdict === "review" ? "review" : liveCheck.ok ? "ok" : "warn"}`}>
           <span className="ed-rule-check-head">
-            <Icon name={liveCheck.ok ? "check" : "alert"} size={14} />
-            <b>{liveCheck.ok ? "Kampanya kurallarına uygun" : "Kampanya kuralı ihlali"}</b>
+            <Icon name={liveCheck.ok ? "check" : "shield"} size={14} />
+            <b>Kalkan: {liveCheck.verdictLabel || (liveCheck.ok ? "Geçti" : "Kaldı")}</b>
+            {Number.isFinite(liveCheck.score) ? <span className="shield-score-pill">{Math.round(liveCheck.score)}/100</span> : null}
             <small>Canlı kontrol · {Math.round(duration)} sn</small>
           </span>
-          {!liveCheck.ok ? (
+          {!liveCheck.ok || liveCheck.manualChecks?.length ? (
             <div className="ed-rule-check-body">
               <span>{liveCheck.notes.join(" · ")}</span>
-              {(liveCheck.missingHashtags?.length || liveCheck.missingKeywords?.length) ? (
-                <button type="button" className="btn tiny primary" onClick={autoFixRules} disabled={busy}>
-                  <Icon name="sparkle" size={12} /> Eksikleri tamamla
-                </button>
-              ) : null}
+              <button type="button" className="btn tiny primary" onClick={autoFixRules} disabled={busy}>
+                <Icon name="shield" size={12} /> Kurallara uygun düzelt
+              </button>
             </div>
           ) : null}
         </div>
@@ -559,7 +600,7 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
                   onTimeUpdate={(event) => {
                     const t = event.currentTarget.currentTime || 0;
                     setCurrentTime(t);
-                    const srcT = outputToSourceTime(edit.segments, t, edit.speed);
+                    const srcT = outputToSourceTime(originalSegments, t, originalSpeed);
                     const idx = edit.segments.findIndex((s) => srcT >= s.start - 0.02 && srcT <= s.end + 0.02);
                     if (idx >= 0) setActiveSeg(idx);
                   }}
@@ -567,6 +608,34 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
               ) : (
                 <div className="ed-no-video">Video bulunamadı</div>
               )}
+              {showSafeZone ? (
+                <div className="safe-zone-overlay editor-safe-zone" aria-hidden="true">
+                  <span className="safe-zone-box" />
+                  <span className="safe-zone-tag">Güvenli alan (üst %14 · alt %22 · sağ %14)</span>
+                </div>
+              ) : null}
+            </div>
+            <div className="ed-safe-zone-bar">
+              <label>
+                <input type="checkbox" checked={showSafeZone} onChange={(e) => setShowSafeZone(e.target.checked)} />
+                <span>Önizlemede güvenli alan çerçevesi</span>
+              </label>
+              <label title="Yeniden render edildiğinde TikTok/Reels alt ve yan buton alanına taşmayacak şekilde altyazıları yukarı kaydırır">
+                <input
+                  type="checkbox"
+                  checked={edit.safeZone}
+                  onChange={(e) => applyEdit({ safeZone: e.target.checked, ...(e.target.checked ? {} : {}) })}
+                />
+                <span>Videoya uygula (yeniden render'da)</span>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={edit.safeZoneShiftCaptions}
+                  onChange={(e) => applyEdit({ safeZoneShiftCaptions: e.target.checked })}
+                />
+                <span>Altyazıyı yukarı kaydır</span>
+              </label>
             </div>
             <div className="ed-player-meta">
               <span>Şu an: <b>{fmtClock(currentTime)}</b></span>
@@ -806,6 +875,14 @@ export default function Editor({ clip, projectDir, api, onBack, onDone, busy, se
             <div className="ed-field">
               <label>Etiketler / anahtar kelimeler (virgülle ayır)</label>
               <input value={edit.tagsText} onChange={(event) => applyEdit((prev) => ({ ...prev, tagsText: event.target.value }))} placeholder="örn. eclipse, cloudgirl, sahne" />
+            </div>
+            <div className="ed-field">
+              <label>CTA bindirmesi (videoya yazılır)</label>
+              <input
+                value={edit.overlayCta}
+                placeholder="Örn. Takip et · Link profilde"
+                onChange={(event) => applyEdit((prev) => ({ ...prev, overlayCta: event.target.value, ctaApplied: Boolean(event.target.value) }))}
+              />
             </div>
             <div className="ed-replace">
               <input placeholder="Bul…" value={replaceFrom} onChange={(event) => setReplaceFrom(event.target.value)} />

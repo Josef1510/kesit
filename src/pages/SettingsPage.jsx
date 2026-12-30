@@ -49,6 +49,7 @@ function DataPanel({ info, onRestore }) {
     try {
       let res;
       if (kind === "backup") res = await window.kesit?.dataBackup?.();
+      if (kind === "support") res = await window.kesit?.dataSupportPackage?.({});
       if (kind === "restore") {
         const ok = window.confirm("Yedekteki kayıtlar mevcut yerel verilerin üzerine yazılacak. Mevcut durum otomatik olarak yedeklenir. Devam edilsin mi?");
         if (!ok) return;
@@ -58,7 +59,9 @@ function DataPanel({ info, onRestore }) {
       if (res?.ok) {
         setMessage(kind === "backup"
           ? `Yedek kaydedildi: ${res.file} (${res.count} kayıt)`
-          : `Geri yüklendi: ${res.restored.join(", ")} · güvenlik kopyası: ${res.backupDir}`);
+          : kind === "support"
+            ? `Destek paketi oluşturuldu: ${res.file} (${fmtBytes(res.bytes)}) — hesap anahtarları ve kişisel veriler çıkarıldı.`
+            : `Geri yüklendi: ${res.restored.join(", ")} · güvenlik kopyası: ${res.backupDir}`);
         await load();
         if (kind === "restore") await onRestore?.();
       } else if (res) {
@@ -92,8 +95,23 @@ function DataPanel({ info, onRestore }) {
         <button type="button" className="btn ghost" onClick={() => window.kesit?.dataOpenFolder?.()}>
           <Icon name="folder" size={14} /> Veri klasörünü aç
         </button>
+        <button type="button" className="btn subtle" onClick={() => run("support")} disabled={busy} title="Şifreler, API anahtarları ve kişisel yollar temizlenmiş .zip tanı paketi üretir">
+          <Icon name="shield" size={14} /> Destek paketi oluştur
+        </button>
       </div>
       {message ? <p className="data-message">{message}</p> : null}
+      <p className="field-note">
+        Veri güvenliği: <b>atomik yazma</b> (yarım kalan dosya kalmaz) ve <b>son 10 yedek</b> (<code>backups\</code> klasöründe).
+        Hesap şifreleri ve API anahtarları diskte <b>{stats?.security?.label || "şifreli"}</b> tutulur
+        {stats?.security ? ` (${stats.security.encryptedSecrets}/${stats.security.totalSecrets} kayıt korumalı)` : ""}.
+        Destek paketini paylaşırken yardım almak için:
+        <strong> Telegram / Instagram: {SUPPORT_HANDLE}</strong>{" "}
+        {SUPPORT_LINKS.map((link) => (
+          <button key={link.id} type="button" className="link-btn" style={{ marginLeft: 6 }} onClick={() => window.kesit?.supportOpen?.(link.url)}>
+            {link.label}
+          </button>
+        ))}
+      </p>
       <div className="kv-list">
         {(stats?.files || []).map((f) => (
           <div key={f.name}>
@@ -603,6 +621,60 @@ export default function SettingsPage({
             <p className="field-note">
               Ayrıca her klip için <b>.srt</b> altyazı dosyası kaydedilir; Sonuçlar sayfasından
               tek tıkla açabilirsin.
+            </p>
+          </section>
+
+          <section className="card">
+            <div className="panel-head">
+              <h3><Icon name="shield" size={16} /> Reddetme Kalkanı 2.0, kesim ve bildirimler</h3>
+            </div>
+            <div className="two-col">
+              <div className="field">
+                <label>Güvenli alan (9:16 arayüz payı)</label>
+                <select value={settings.safeZone === false ? "off" : "on"} onChange={(event) => update({ safeZone: event.target.value === "on" })}>
+                  <option value="on">Açık — güvenli alan kuralları uygulanır</option>
+                  <option value="off">Kapalı — serbest kadraj</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>Altyazıyı yukarı kaydır</label>
+                <select value={settings.safeZoneShiftCaptions === false ? "off" : "on"} onChange={(event) => update({ safeZoneShiftCaptions: event.target.value === "on" })}>
+                  <option value="on">Açık — alt çubukların üstünde</option>
+                  <option value="off">Kapalı — mevcut altyazı konumu</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>Kurallara uygun düzelt: CTA bindir</label>
+                <select value={settings.shieldOverlayCta === false ? "off" : "on"} onChange={(event) => update({ shieldOverlayCta: event.target.value === "on" })}>
+                  <option value="on">Açık — CTA videoya yazılır</option>
+                  <option value="off">Kapalı — sadece metne CTA</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>Varsayılan CTA metni</label>
+                <input value={settings.overlayCta || ""} placeholder="Örn. Devamı profilde · Takip et" onChange={(event) => update({ overlayCta: event.target.value })} />
+              </div>
+              <div className="field">
+                <label>Dolgu kesicide min. sessizlik (sn)</label>
+                <input
+                  type="number"
+                  min="0.3"
+                  max="5"
+                  step="0.1"
+                  value={settings.cleanupMinSilence ?? 0.8}
+                  onChange={(event) => update({ cleanupMinSilence: Math.max(0.3, Math.min(5, Number(event.target.value) || 0.8)) })}
+                />
+              </div>
+              <div className="field">
+                <label>Kampanya değişiklik bildirimi</label>
+                <select value={settings.notifyOnCampaignChange === false ? "off" : "on"} onChange={(event) => update({ notifyOnCampaignChange: event.target.value === "on" })}>
+                  <option value="on">Açık — Windows bildirimi + uygulama uyarısı</option>
+                  <option value="off">Kapalı — yalnız değişim merkezinde listele</option>
+                </select>
+              </div>
+            </div>
+            <p className="field-note">
+              Bildirimler ve izleme kontrolü yalnızca <b>sen düğmeye bastığında</b> çalışır; arka planda zamanlayıcıyla otomatik tarama yapılmaz.
             </p>
           </section>
 

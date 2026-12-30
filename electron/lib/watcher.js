@@ -26,8 +26,8 @@ function read() {
 }
 
 function write(list) {
-  fs.mkdirSync(path.dirname(file()), { recursive: true });
-  fs.writeFileSync(file(), JSON.stringify(list.slice(0, 80), null, 2), "utf8");
+  const { atomicWriteJson } = require("./storage-safe");
+  atomicWriteJson(file(), list.slice(0, 80), { backup: true, maxBackups: 10 });
   return list;
 }
 

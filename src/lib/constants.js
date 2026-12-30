@@ -58,6 +58,12 @@ export const DEFAULT_SETTINGS = {
   campaignBrief: "",
   campaignKeywords: "",
   campaignHashtags: "",
+  safeZone: true,
+  safeZoneShiftCaptions: true,
+  shieldOverlayCta: true,
+  overlayCta: "",
+  notifyOnCampaignChange: true,
+  cleanupMinSilence: 0.8,
   // Yerel, ücretsiz ve sınırsız AI metadata ajanı (Ollama)
   metaAgentEnabled: true,
   metaAgentProvider: "ollama",

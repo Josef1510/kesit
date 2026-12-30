@@ -4,8 +4,19 @@ function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
-function normalizeSegments(input, { min = 0, max = Infinity, minDuration = 0.5, maxSegments = 80 } = {}) {
+function normalizeSegments(input, { min = 0, max = Infinity, minDuration = 0.5, maxSegments = 80, preserveOrder = false } = {}) {
   const list = Array.isArray(input) ? input : [];
+  if (preserveOrder) {
+    const ordered = [];
+    for (const item of list) {
+      const start = clamp(Number(item?.start), min, max);
+      const end = clamp(Number(item?.end), min, max);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < Math.max(0.05, minDuration)) continue;
+      ordered.push({ start, end });
+      if (ordered.length >= maxSegments) break;
+    }
+    return ordered;
+  }
   const out = [];
   for (const item of list) {
     const start = clamp(Number(item?.start), min, max);
