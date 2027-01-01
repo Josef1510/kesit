@@ -34,6 +34,21 @@ contextBridge.exposeInMainWorld("kesit", {
   linkProbe: (url) => ipcRenderer.invoke("link:probe", url),
   toolVersion: () => ipcRenderer.invoke("tool:version"),
 
+  dlState: () => ipcRenderer.invoke("dl:state"),
+  dlSavePrefs: (patch) => ipcRenderer.invoke("dl:prefs", patch),
+  dlProbe: (input) => ipcRenderer.invoke("dl:probe", input),
+  dlAdd: (input) => ipcRenderer.invoke("dl:add", input),
+  dlStart: () => ipcRenderer.invoke("dl:start"),
+  dlCancel: (id) => ipcRenderer.invoke("dl:cancel", id),
+  dlCancelAll: () => ipcRenderer.invoke("dl:cancelAll"),
+  dlRetry: (id) => ipcRenderer.invoke("dl:retry", id),
+  dlRemove: (id) => ipcRenderer.invoke("dl:remove", id),
+  dlClearFinished: () => ipcRenderer.invoke("dl:clearFinished"),
+  dlInstallTool: () => ipcRenderer.invoke("dl:installTool"),
+  dlPickFolder: () => ipcRenderer.invoke("dl:pickFolder"),
+  dlPickCookies: () => ipcRenderer.invoke("dl:pickCookies"),
+  dlOpenFolder: (dir) => ipcRenderer.invoke("dl:openFolder", dir),
+
   libraryList: () => ipcRenderer.invoke("library:list"),
   libraryDelete: (dir, removeFiles) => ipcRenderer.invoke("library:delete", dir, Boolean(removeFiles)),
   libraryUpdate: (dir, patch) => ipcRenderer.invoke("library:update", dir, patch),
@@ -121,6 +136,12 @@ contextBridge.exposeInMainWorld("kesit", {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on("tool:event", handler);
     return () => ipcRenderer.removeListener("tool:event", handler);
+  },
+
+  onDownloadEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("download:event", handler);
+    return () => ipcRenderer.removeListener("download:event", handler);
   },
 
   onWatchEvent: (callback) => {

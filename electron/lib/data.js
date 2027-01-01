@@ -208,8 +208,8 @@ async function supportPackage(userData, opts = {}) {
   const statsInfo = stats(userData);
   const { buffer, entries } = buildSupportBundle({
     userData,
-    appVersion: opts.version || opts.appVersion || "0.9.8",
-    versionInfo: { appVersion: opts.version || opts.appVersion || "0.9.8", electron: opts.electronVersion || process.versions.electron || "" },
+    appVersion: opts.version || opts.appVersion || "0.9.9",
+    versionInfo: { appVersion: opts.version || opts.appVersion || "0.9.9", electron: opts.electronVersion || process.versions.electron || "" },
     settingsData,
     statsData: { files: statsInfo.files.map((f) => ({ name: f.name, bytes: f.bytes, count: f.count })) },
     logText: collectLogs(userData, opts.logText || ""),

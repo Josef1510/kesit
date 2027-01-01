@@ -10,16 +10,18 @@ const TOOL_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-d
 const TOOL_NAME = "yt-dlp.exe";
 
 function toolsDir() {
-  return path.join(app.getPath("userData"), "tools");
+  const base = app?.getPath ? app.getPath("userData") : path.join(process.env.APPDATA || process.cwd(), "Kesit");
+  return path.join(base, "tools");
 }
 
 function bundledTool() {
   if (process.env.KESIT_YTDLP && fs.existsSync(process.env.KESIT_YTDLP)) return process.env.KESIT_YTDLP;
   const candidates = [];
-  const res = process.resourcesPath || path.join(path.dirname(app.getPath("exe")), "resources");
+  const exeDir = app?.getPath ? path.dirname(app.getPath("exe")) : path.dirname(process.execPath);
+  const res = process.resourcesPath || path.join(exeDir, "resources");
   candidates.push(path.join(res, "tools", TOOL_NAME));
   candidates.push(path.join(res, TOOL_NAME));
-  candidates.push(path.join(path.dirname(app.getPath("exe")), "tools", TOOL_NAME));
+  candidates.push(path.join(exeDir, "tools", TOOL_NAME));
   candidates.push(path.join(__dirname, "..", "..", "tools", TOOL_NAME));
   for (const c of candidates) {
     try { if (fs.existsSync(c) && fs.statSync(c).size > 1024 * 1024) return c; } catch {}
@@ -40,7 +42,8 @@ function isInstalled() {
 function install(onProgress) {
   return new Promise((resolve, reject) => {
     fs.mkdirSync(toolsDir(), { recursive: true });
-    const target = toolPath();
+    /* Güncellemeler her zaman kalıcı userData/tools altına iner; paket içindeki (geçici) sürüm ezilmez. */
+    const target = path.join(toolsDir(), TOOL_NAME);
     const part = `${target}.part`;
 
     const follow = (url, depth = 0) => {
@@ -90,7 +93,24 @@ function install(onProgress) {
   });
 }
 
-function run(args, { onLine, signal } = {}) {
+/* Windows'ta yt-dlp altında ffmpeg gibi alt süreçler kalmasın diye tüm süreç ağacını kapatır. */
+function killTree(child) {
+  if (!child || child.killed || !child.pid) return;
+  try {
+    if (process.platform === "win32") {
+      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+      killer.on("error", () => { try { child.kill("SIGKILL"); } catch {} });
+    } else {
+      child.kill("SIGKILL");
+    }
+  } catch {
+    try { child.kill("SIGKILL"); } catch {}
+  }
+}
+
+const STRIP_ANSI = /\u001b\[[0-9;]*m/g;
+
+function run(args, { onLine, signal, timeoutMs = 0 } = {}) {
   return new Promise((resolve, reject) => {
     if (!isInstalled()) {
       reject(new Error("yt-dlp kurulu değil."));
@@ -101,12 +121,20 @@ function run(args, { onLine, signal } = {}) {
     let stdout = "";
     let stderr = "";
     let detachAbort = null;
+    let timer = null;
+    let settled = false;
+
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (detachAbort && signal) signal.removeEventListener("abort", detachAbort);
+    };
 
     child.stdout.on("data", (chunk) => {
       const text = chunk.toString("utf8");
       stdout += text;
+      if (stdout.length > 4 * 1024 * 1024) stdout = stdout.slice(-2 * 1024 * 1024);
       if (onLine) {
-        for (const line of text.split(/\r?\n/)) if (line.trim()) onLine(line.trim());
+        for (const line of text.split(/\r?\n/)) if (line.trim()) onLine(line.trim().replace(STRIP_ANSI, ""));
       }
     });
 
@@ -115,16 +143,20 @@ function run(args, { onLine, signal } = {}) {
       stderr += text;
       if (stderr.length > 30000) stderr = stderr.slice(-15000);
       if (onLine) {
-        for (const line of text.split(/\r?\n/)) if (line.trim()) onLine(line.trim());
+        for (const line of text.split(/\r?\n/)) if (line.trim()) onLine(line.trim().replace(STRIP_ANSI, ""));
       }
     });
 
     child.on("error", (error) => {
-      if (detachAbort && signal) signal.removeEventListener("abort", detachAbort);
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(new Error(`yt-dlp başlatılamadı: ${error.message}`));
     });
     child.on("close", (code) => {
-      if (detachAbort && signal) signal.removeEventListener("abort", detachAbort);
+      if (settled) return;
+      settled = true;
+      cleanup();
       if (signal?.aborted) {
         const error = new Error("İptal edildi");
         error.cancelled = true;
@@ -140,11 +172,21 @@ function run(args, { onLine, signal } = {}) {
 
     if (signal) {
       if (signal.aborted) {
-        child.kill("SIGKILL");
+        killTree(child);
       } else {
-        detachAbort = () => child.kill("SIGKILL");
+        detachAbort = () => killTree(child);
         signal.addEventListener("abort", detachAbort, { once: true });
       }
+    }
+
+    if (Number(timeoutMs) > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        killTree(child);
+        reject(new Error(`Zaman aşımı (${Math.round(timeoutMs / 1000)} sn): site yanıt vermedi.`));
+      }, timeoutMs);
     }
   });
 }
@@ -179,19 +221,48 @@ function parseInfo(output) {
   throw new Error("Bağlantı bilgisi okunamadı. Bağlantıyı kontrol edip tekrar dene.");
 }
 
-async function probe(url, { cookiesFromBrowser } = {}) {
-  const args = ["--dump-single-json", "--no-warnings", "--no-playlist", "--skip-download", ...cookieArgs(cookiesFromBrowser), url];
+async function probe(url, {
+  cookiesFromBrowser,
+  cookiesFile,
+  proxy,
+  referer,
+  allowPlaylist = false,
+  signal,
+  timeoutMs = 45000,
+} = {}) {
+  const args = [
+    "--dump-single-json",
+    "--no-warnings",
+    "--no-color",
+    "--skip-download",
+    ...(allowPlaylist ? ["--yes-playlist", "--flat-playlist", "--playlist-end", "50"] : ["--no-playlist"]),
+    ...authArgs({ cookiesFromBrowser, cookiesFile, proxy, referer }),
+    url,
+  ];
   let output;
   try {
-    output = await run(args);
+    output = await run(args, { signal, timeoutMs });
   } catch (error) {
-    throw new Error(friendlyError(error.message));
+    if (error?.cancelled || signal?.aborted) throw error;
+    const cls = classifyError(error.message);
+    const wrapped = new Error(cls.message);
+    wrapped.errorCode = cls.code;
+    throw wrapped;
   }
   const data = parseInfo(output);
   const isLive = Boolean(data.is_live) || data.live_status === "is_live";
+  const formats = Array.isArray(data.formats) ? data.formats : [];
+  const heights = [...new Set(
+    formats
+      .filter((f) => Number(f?.height) > 0 && !f?.has_drm && String(f?.vcodec || "none") !== "none")
+      .map((f) => Number(f.height))
+  )].sort((a, b) => b - a).slice(0, 8);
+  const hasDrm = Boolean(data.has_drm) || formats.some((f) => f?.has_drm === true);
+  const isPlaylist = Array.isArray(data.entries);
   return {
+    id: data.id || null,
     url: data.webpage_url || url,
-    title: data.title || "Video",
+    title: isPlaylist ? (data.title || "Oynatma listesi") : (data.title || "Video"),
     duration: Number(data.duration) || 0,
     thumbnail: data.thumbnail || null,
     uploader: data.uploader || data.channel || null,
@@ -199,6 +270,14 @@ async function probe(url, { cookiesFromBrowser } = {}) {
     platform: platformFor(data, url),
     isLive,
     liveStatus: data.live_status || (isLive ? "is_live" : "not_live"),
+    width: Number(data.width) || 0,
+    height: Number(data.height) || heights[0] || 0,
+    ext: data.ext || null,
+    availableHeights: heights,
+    hasDrm,
+    isPlaylist,
+    entryCount: isPlaylist ? data.entries.length : 1,
+    playlistTitle: isPlaylist ? (data.title || "Oynatma listesi") : null,
   };
 }
 
@@ -211,6 +290,32 @@ function cookieArgs(cookiesFromBrowser) {
   const browser = String(cookiesFromBrowser || "").trim().toLowerCase();
   if (!browser || browser === "none" || !COOKIE_BROWSERS.includes(browser)) return [];
   return ["--cookies-from-browser", browser];
+}
+
+/* cookies.txt dosyası varsa o önceliklidir; yoksa tarayıcı çerezleri, proxy ve referer eklenir. */
+function authArgs({ cookiesFromBrowser, cookiesFile, proxy, referer } = {}) {
+  const args = [];
+  const file = String(cookiesFile || "").trim();
+  if (file) {
+    args.push("--cookies", file);
+  } else {
+    args.push(...cookieArgs(cookiesFromBrowser));
+  }
+  const px = String(proxy || "").trim();
+  if (px) args.push("--proxy", px);
+  const ref = String(referer || "").trim();
+  if (ref) args.push("--referer", ref);
+  return args;
+}
+
+function ffmpegLocationArgs() {
+  try {
+    const { FFMPEG } = require("./media");
+    if (FFMPEG && path.isAbsolute(FFMPEG) && fs.existsSync(FFMPEG)) {
+      return ["--ffmpeg-location", path.dirname(FFMPEG)];
+    }
+  } catch { /* ffmpeg konumu bulunamazsa yt-dlp PATH'i dener */ }
+  return [];
 }
 
 /* Platform tanıma: yt-dlp çıktısındaki extractor adı ve alan adına göre. */
@@ -256,13 +361,55 @@ function platformFor(info, url) {
   return { id: "other", name: fallback || "Bağlantı" };
 }
 
-/* Giriş/çerez hatasını anlaşılır Türkçeye çevir. */
-function friendlyError(message) {
-  const text = String(message || "");
-  if (/login required|sign in|log in|cookies|account|private video|age.?restricted|not available in your country|confirm your age/i.test(text)) {
-    return `${text}\n\nİpucu: Bu içerik giriş veya çerez istiyor olabilir. Ayarlar → Gelişmiş bölümünden "Tarayıcı çerezleri" seçeneğini açıp tekrar dene.`;
+/* Hata metnini makine okur kod + anlaşılır Türkçe açıklamaya çevirir. */
+function classifyError(message) {
+  const raw = String(message || "").replace(STRIP_ANSI, "");
+  const text = raw.trim();
+  const lastLines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-3).join(" ").slice(0, 320);
+  const wrap = (code, trMessage) => ({ code, message: `${trMessage}${lastLines ? `\nTeknik detay: ${lastLines}` : ""}` });
+
+  if (/widevine|playready|fairplay|drm protected|protected by drm|has_drm|encrypted.*drm/i.test(text)) {
+    return wrap("drm", "Bu video DRM şifrelemesiyle korunuyor (Netflix/Widevine vb.). DRM koruması indiricilerle aşılamaz.");
   }
-  return text;
+  if (/unsupported url/i.test(text)) {
+    return wrap("unsupported_url", "Bu sayfa özel bir oynatıcı veya üyelik sistemi kullanıyor; yt-dlp bağlantıyı çözemedi. Herkese açık video sayfası veya doğrudan .mp4 / .m3u8 linki deneyebilirsin.");
+  }
+  if (/failed to decrypt|dpapi|app-bound|could not copy.*cookies|database is locked|unable to open.*cookies/i.test(text)) {
+    return wrap("cookie_decrypt", "Tarayıcı çerezleri okunamadı (Chrome şifreleme kısıtı veya tarayıcı kilitli). Firefox/Edge seç veya Gelişmiş ayarlardan cookies.txt dosyası yükle.");
+  }
+  if (/age.?restricted|confirm your age|confirm you're not a bot|sign in to confirm/i.test(text)) {
+    return wrap("age_gate", "Site yaş doğrulaması veya bot kontrolü istiyor. Tarayıcı çerezlerini aç (tercihen Firefox/Edge) veya cookies.txt kullan.");
+  }
+  if (/http error 403|\b403\b.*forbidden|forbidden/i.test(text)) {
+    return wrap("forbidden", "Sunucu erişimi reddetti (403). Linkin süresi dolmuş olabilir, çerez gerekebilir veya site Referer başlığı istiyor olabilir.");
+  }
+  if (/http error 401|\b401\b.*unauthorized/i.test(text)) {
+    return wrap("unauthorized", "Oturum yetkisi reddedildi (401). Geçerli çerez seç veya tarayıcıda yeniden giriş yap.");
+  }
+  if (/members-only|subscribers? only|private video|login required|premium.*required|paid content/i.test(text)) {
+    return wrap("login_required", "Bu içerik giriş veya ücretli üyelik gerektiriyor. Yalnızca kendi hesabının erişebildiği içerikler çerezle denenebilir; ödeme kilidi aşılamaz.");
+  }
+  if (/not available in your country|geo.?restrict|blocked in your country|unavailable in your region/i.test(text)) {
+    return wrap("geo", "Video senin bölgen/ülken için kapalı. Erişim hakkın varsa Gelişmiş ayarlara kendi proxy adresini girebilirsin.");
+  }
+  if (/http error 404|\b404\b.*not found/i.test(text)) {
+    return wrap("not_found", "Video bulunamadı (404). Silinmiş, gizliye alınmış veya linki hatalı olabilir.");
+  }
+  if (/requested format is not available|format.*not available/i.test(text)) {
+    return wrap("format", "Seçtiğin kalite/format bu videoda mevcut değil. Kaliteyi 'En iyi' yapıp tekrar dene.");
+  }
+  if (/live event will begin|live stream is offline|is currently live/i.test(text) && /live event will begin|offline/i.test(text)) {
+    return wrap("live_state", "Canlı yayın şu an indirilebilir durumda değil (henüz başlamamış veya yayın çevrimdışı).");
+  }
+  if (/zaman aşımı|timed out|etimedout|timeout/i.test(text)) {
+    return wrap("timeout", "Site yanıt vermedi (zaman aşımı). İnternet bağlantısını kontrol et veya proxy gerekip gerekmediğine bak.");
+  }
+  const short = text && text.length <= 360 ? text : lastLines;
+  return { code: "generic", message: short || "Video indirilemedi (bilinmeyen hata)." };
+}
+
+function friendlyError(message) {
+  return classifyError(message).message;
 }
 
 function clockSeconds(text) {
@@ -464,9 +611,15 @@ module.exports = {
   isInstalled,
   install,
   probe,
+  run,
   download,
   record,
   toolPath,
   version,
+  authArgs,
+  ffmpegLocationArgs,
+  classifyError,
+  friendlyError,
+  COOKIE_BROWSERS,
   platformFromUrl: (url) => platformFor(null, url),
 };

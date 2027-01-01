@@ -49,6 +49,20 @@ benzerdir, görsel tasarım tamamen özgündür.
 > diğer adlar ilgili sahiplerinin ticari markalarıdır. Kesit bu platformlarla
 > bağlı değildir; logolar tanımlama amaçlı özgün geometrik temsillerdir.
 
+## Yeni (v0.9.9) — Tam Video İndir (bağımsız tam video indirme sayfası)
+
+Üst menüdeki **Tam Video İndir** sayfası Ana sayfadaki klip hattından tamamen ayrı çalışır: videoyu kesmeden, altyazı yakmadan ve geçici `%TEMP%` klasörüne düşürmeden doğrudan seçtiğin kalıcı klasöre kaydeder.
+
+- **Tek bağlantı veya çoklu liste (en fazla 50 URL):** Bağlantıyı yapıştırıp **“Bağlantıyı analiz et”** ile başlığı, süreyi, mevcut çözünürlükleri, oynatma listesi/DRM/canlı yayın durumunu önceden görebilirsin. Birden çok satır girdiğinde kuyruk sırayla çalışır (aynı anda tek indirme).
+- **Kalite ve format:** En iyi kalite, 4K (2160p), 2K (1440p), 1080p, 720p, 480p ve **Sadece ses (MP3)**; video için **MP4**, **MKV** veya **Orijinal** (yeniden birleştirme/birleştirme ayarı) seçenekleri. Birleştirme paketli `ffmpeg` ile yapılır.
+- **Kayıt klasörü ve geçmiş:** **Klasör seç** ile kalıcı hedef belirlenir (varsayılan: `İndirilenler/Kesit Videolar`). Geçmiş ve tercihler atomik olarak `%APPDATA%/Kesit/downloads.json` içine yazılır; uygulama kapanırsa yarım kalanlar “Yarıda kesildi” olur, kendiliğinden başlamaz — **Tekrar dene** kaldığı yerden (`--continue`) sürdürür.
+- **Desteklenen kaynaklar:** yt-dlp'nin desteklediği herkese açık siteler (YouTube, Vimeo, X/Twitter, Twitch VOD, TikTok, Instagram, Pornhub, XVideos, XNXX, xHamster, RedTube, YouPorn vb.) ve doğrudan `.mp4` / `.webm` / `.m3u8` (HLS) bağlantıları. Özel oynatıcılar veya üyelik duvarı arkasındaki özel sunucular yt-dlp tarafından çözülemeyebilir.
+- **Çerez, proxy ve Referer:** Tarayıcı çerezleri (Firefox/Edge önerilir; Chrome/Brave App-Bound Encryption kısıtı nedeniyle okunamayabilir) veya Netscape formatında `cookies.txt` (`--cookies`). Gelişmiş bölümünde `--proxy` ve `--referer` alanları bulunur. Hatalar (DRM, 403, 401, 404, çerez çözme, yaş doğrulaması, bölge kısıtı, zaman aşımı, format yok) açıklayıcı Türkçe metinlerle gösterilir.
+- **İptal ve süreç güvenliği:** Satır bazında veya toplu iptal çalışır; Windows'ta tüm süreç ağacı (`taskkill /T /F`) sonlandırıldığı için arka planda `ffmpeg`/`yt-dlp` artığı kalmaz. Bitmeyen canlı yayınlar ve DRM korumalı içerikler indirilmez.
+- **Sınırlar (değişmez ilke):** Yalnızca herkese açık içerikler ve kendi hesabınla yasal erişimin olan videolar indirilir. Abonelik/PPV/ödeme kilitleri aşılmaz, DRM (Widevine/PlayReady/FairPlay) kırılmaz, mozaik/bulanıklaştırma geri getirilemez. Otomatik tarama, otomatik indirme veya yükleme yoktur; her işlem senin tıklamanla başlar.
+- **yt-dlp kalıcı güncelleme:** “Güncelle” düğmesi yt-dlp'yi paketin geçici klasörü yerine `%APPDATA%/Kesit/tools/yt-dlp.exe` konumuna indirir; uygulama yeniden açıldığında güncel sürüm korunur.
+- **Doğrulama:** `npm run test:downloader` (URL/kalite/çerez/proxy/argüman üretimi, hata sınıflandırma, kuyruk sırası, iptal, atomik geçmiş).
+
 ## Yeni (v0.9.8) — Reddetme Kalkanı 2.0, Türkçe dolgu/sessizlik kesici, izleme listesi ve takip panosu
 
 - **Reddetme Kalkanı 2.0:** Min/max süre (±2 sn tolerans), en-boy oranı, `Caption:` kalıbı, zorunlu hashtag, `@mention`, yasaklı kelimeler ve logo/CTA/müzik/filigran kontrolleri. Her klip için **0–100 kalkan skoru** ve **Geçti / Kaldı / Elle kontrol** rozeti gösterilir (klip vurgu skorundan ayrıdır). **“Kurallara uygun düzelt”** metin onarımını (hashtag, `@mention`, yasaklı kelime temizliği, CTA ve zorunlu kalıp; “Bölüm 1” veya “Konuşma algılanamadığı için…” gibi teknik kalıntıları klibin kendi anından türetilen gerçek başlıkla değiştirme), süreyi kural aralığına kırpmayı, sesi **-14 LUFS / -1 dBTP** seviyesine eşitlemeyi ve CTA/logo bindirmeyi tek tıkla uygular. Sonuç kartlarında ve Editör'de **TikTok/Reels güvenli alan çerçevesi** ve altyazıları güvenli alana yukarı kaydırma seçeneği vardır.
@@ -189,11 +203,12 @@ kesit/
 │     ├─ media.js        # ffprobe / ffmpeg sarmalayıcıları
 │     ├─ highlights.js   # klip seçimi ve puanlama
 │     ├─ ass.js          # 20 altyazı stili, konum/boyut/opaklık
+│     ├─ downloader.js   # Tam Video İndir kuyruk motoru (bağımsız, kalıcı klasör)
 │     └─ ytdlp.js        # yt-dlp kurulum, indirme ve canlı kayıt
 ├─ python/               # transkripsiyon ve yüz betikleri, YuNet modeli
 └─ src/
    ├─ App.jsx            # sayfa yönlendirme, durum, olaylar
-   ├─ pages/             # Home, ClipSettings, Progress, Results, Projects, Guide, SettingsPage
+   ├─ pages/             # Home, Downloader, ClipSettings, Progress, Results, Projects, Guide, SettingsPage
    ├─ components/UI.jsx  # düğme, anahtar, telefon önizleme, modal
    └─ styles.css         # özgün koyu stüdyo teması
 ```
@@ -272,7 +287,7 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```bat
    git init
    git add .
-   git commit -m "Kesit v0.9.8 - Reddetme Kalkani 2.0, dolgu/sessizlik kesici, izleme ve takip panosu"
+   git commit -m "Kesit v0.9.9 - Tam Video Indir sayfasi ve bagimsiz tam video kuyrugu"
    ```
 2. GitHub’da yeni bir **public repository** oluştur, remote ekle ve push et:
    ```bat
@@ -282,10 +297,10 @@ Kesit'in kendi kodu **MIT** lisansı altındadır. Kullanılan bileşenler:
    ```
 3. Sürüm etiketi oluştur:
    ```bat
-   git tag v0.9.8
-   git push origin v0.9.8
+   git tag v0.9.9
+   git push origin v0.9.9
    ```
-4. GitHub **Actions > Build Windows Portable** işi `v0.9.8` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.8.exe` **Releases** sayfasına yüklenir.
+4. GitHub **Actions > Build Windows Portable** işi `v0.9.9` etiketiyle otomatik çalışır; `Kesit-Portable-0.9.9.exe` **Releases** sayfasına yüklenir.
    Workflow, `python-runtime/` ve `models/` klasörlerini CI sırasında oluşturur; bu büyük dosyalar repoya eklenmez (`.gitignore`).
    EXE; ffmpeg/ffprobe/yt-dlp, gömülü Python, Whisper modeli, demo videolar ve örnek projeyle birlikte paketlenir.
 5. Kullanıcılar **Releases** sayfasından EXE’yi indirip çift tıklar; kurulum/CMD/API anahtarı gerekmez.

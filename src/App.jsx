@@ -10,6 +10,7 @@ import Results from "./pages/Results.jsx";
 import Editor from "./pages/Editor.jsx";
 import Projects from "./pages/Projects.jsx";
 import Watchers from "./pages/Watchers.jsx";
+import Downloader from "./pages/Downloader.jsx";
 import Campaigns from "./pages/Campaigns.jsx";
 import { campaignPatch, campaignInfoFrom } from "./lib/campaign-helpers.js";
 import Guide from "./pages/Guide.jsx";
@@ -20,6 +21,7 @@ const api = window.kesit;
 
 const NAV = [
   { id: "home", label: "Ana sayfa", icon: "home" },
+  { id: "downloader", label: "Tam Video İndir", icon: "download" },
   { id: "projects", label: "Projeler", icon: "folder" },
   { id: "campaigns", label: "Kampanya Keşfi", icon: "spark" },
   { id: "watch", label: "Canlı izleme", icon: "zap" },
@@ -1274,6 +1276,10 @@ export default function App() {
            
                 onOpenDemo={openDemoProject}
               />
+          ) : null}
+
+          {page === "downloader" ? (
+            <Downloader onOpenSettings={() => setPage("settings")} />
           ) : null}
 
           {page === "clip-settings" ? (

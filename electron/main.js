@@ -17,6 +17,7 @@ const { rulesFromSettings, applyCampaignRules, checkClipRules, fixClipMetadata, 
 const { atomicWriteJson } = require("./lib/storage-safe");
 const cleanup = require("./lib/cleanup");
 const tracker = require("./lib/tracker");
+const { createDownloader } = require("./lib/downloader");
 
 const isDev = !!process.env.KESIT_DEV;
 let win = null;
@@ -394,6 +395,92 @@ ipcMain.handle("link:probe", async (_e, url) => {
     return { ok: true, info };
   } catch (error) {
     return { ok: false, message: error.message };
+  }
+});
+
+/* ------------------------------------------------------ Tam Video İndir
+ * Ana sayfa klip hattından bağımsız, tam videoyu seçilen klasöre kaydeden kuyruk. */
+let downloaderInstance = null;
+function getDownloader() {
+  if (!downloaderInstance) {
+    downloaderInstance = createDownloader({
+      userDataDir: app.getPath("userData"),
+      defaultSaveDir: path.join(app.getPath("downloads"), "Kesit Videolar"),
+      emit: (state) => {
+        for (const w of BrowserWindow.getAllWindows()) {
+          if (!w.isDestroyed()) w.webContents.send("download:event", state);
+        }
+      },
+    });
+  }
+  return downloaderInstance;
+}
+
+ipcMain.handle("dl:state", () => getDownloader().getState());
+ipcMain.handle("dl:prefs", (_e, patch) => getDownloader().savePrefs(patch || {}));
+ipcMain.handle("dl:probe", (_e, input) => getDownloader().probeUrl(input || {}));
+ipcMain.handle("dl:add", (_e, input) => getDownloader().add(input || {}));
+ipcMain.handle("dl:start", () => getDownloader().start());
+ipcMain.handle("dl:cancel", (_e, id) => getDownloader().cancel(String(id || "")));
+ipcMain.handle("dl:cancelAll", () => getDownloader().cancelAll());
+ipcMain.handle("dl:retry", (_e, id) => getDownloader().retry(String(id || "")));
+ipcMain.handle("dl:remove", (_e, id) => getDownloader().remove(String(id || "")));
+ipcMain.handle("dl:clearFinished", () => getDownloader().clearFinished());
+
+ipcMain.handle("dl:installTool", async () => {
+  const yt = require("./lib/ytdlp");
+  try {
+    await yt.install((f) => {
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed()) w.webContents.send("tool:event", { type: "progress", percent: Math.round(f * 100) });
+      }
+    });
+    const version = await yt.version();
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send("tool:event", { type: "done", version });
+    }
+    return { ok: true, version };
+  } catch (error) {
+    return { ok: false, message: String(error?.message || error) };
+  }
+});
+
+ipcMain.handle("dl:pickFolder", async () => {
+  const result = await dialog.showOpenDialog(win, {
+    title: "Videoların kaydedileceği klasör",
+    defaultPath: getDownloader().getState().effectiveSaveDir,
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (result.canceled || !result.filePaths[0]) return { ok: true, canceled: true };
+  const dir = result.filePaths[0];
+  getDownloader().savePrefs({ saveDir: dir });
+  return { ok: true, dir };
+});
+
+ipcMain.handle("dl:pickCookies", async () => {
+  const result = await dialog.showOpenDialog(win, {
+    title: "cookies.txt dosyası seç (Netscape formatı)",
+    properties: ["openFile"],
+    filters: [
+      { name: "Çerez dosyası", extensions: ["txt"] },
+      { name: "Tüm dosyalar", extensions: ["*"] },
+    ],
+  });
+  if (result.canceled || !result.filePaths[0]) return { ok: true, canceled: true };
+  const file = result.filePaths[0];
+  getDownloader().savePrefs({ cookiesFile: file });
+  return { ok: true, file };
+});
+
+ipcMain.handle("dl:openFolder", async (_e, dir) => {
+  const target = String(dir || getDownloader().getState().effectiveSaveDir || "").trim();
+  if (!target) return { ok: false, message: "Klasör belirtilmedi." };
+  try {
+    fs.mkdirSync(target, { recursive: true });
+    const err = await shell.openPath(target);
+    return err ? { ok: false, message: err } : { ok: true };
+  } catch (error) {
+    return { ok: false, message: String(error?.message || error) };
   }
 });
 
@@ -2095,6 +2182,11 @@ app.on("window-all-closed", () => {
 app.on("before-quit", () => {
   try {
     cancelPipeline();
+  } catch {
+    /* yoksay */
+  }
+  try {
+    downloaderInstance?.shutdown();
   } catch {
     /* yoksay */
   }

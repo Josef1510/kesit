@@ -1,7 +1,7 @@
 {
   "name": "kesit",
   "productName": "Kesit",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "private": true,
   "description": "Yerel, ücretsiz ve sınırsız video klip üretici",
   "author": "Josef1510",
@@ -18,7 +18,8 @@
     "test:shield": "node scripts/test-shield.js",
     "test:cleanup": "node scripts/test-cleanup.js",
     "test:storage": "node scripts/test-storage-safe.js",
-    "test:tracker": "node scripts/test-tracker.js"
+    "test:tracker": "node scripts/test-tracker.js",
+    "test:downloader": "node scripts/test-downloader.js"
   },
   "dependencies": {
     "react": "^18.3.1",
