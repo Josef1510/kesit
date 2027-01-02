@@ -59,7 +59,12 @@ async function checkOne(watcher, mode = "auto") {
       await ytdlp.install((f) => emit("install", { id: watcher.id, percent: Math.round(f * 100) }));
     }
 
-    const info = await ytdlp.probe(watcher.url, { cookiesFromBrowser: settings.cookiesFromBrowser });
+    const info = await ytdlp.probe(watcher.url, {
+      cookiesFromBrowser: settings.cookiesFromBrowser,
+      cookiesFile: settings.cookiesFile,
+      proxy: settings.proxy,
+      referer: settings.referer,
+    });
     const live = Boolean(info.isLive);
     const cooldownMs = Math.max(1, Number(watcher.cooldownMinutes) || 10) * 60 * 1000;
     const lastLive = Number(watcher.lastLiveAt) || 0;

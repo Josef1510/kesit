@@ -37,6 +37,10 @@ const emptyRun = () => ({
   clips: [],
   logs: [],
   error: "",
+  errorStage: null,
+  errorCode: "",
+  errorDetail: "",
+  errorList: null,
   startedAt: 0,
   expected: 0,
   queue: null,
@@ -81,6 +85,7 @@ export default function App() {
   const [tool, setTool] = useState({ installed: false, version: null });
   const [toolBusy, setToolBusy] = useState(false);
   const [toolPct, setToolPct] = useState(0);
+  const [modelTool, setModelTool] = useState({ busy: false, pct: 0, message: "", error: "" });
   const [run, setRun] = useState(emptyRun);
   const [result, setResult] = useState({ clips: [], agents: [], projectDir: "", sourceName: "", elapsedMs: 0 });
   const [library, setLibrary] = useState([]);
@@ -106,6 +111,7 @@ export default function App() {
   const toastTimer = useRef(null);
   const queueRunRef = useRef(null);
   const jobWaiterRef = useRef(null);
+  const lastJobRef = useRef(null);
   const updateCheckedRef = useRef(false);
 
   const notify = useCallback((text, kind = "ok") => {
@@ -274,14 +280,31 @@ export default function App() {
           jobWaiterRef.current?.(event);
           return;
         }
-        setRun((prev) => ({ ...prev, running: false, error: event.message || "Bilinmeyen hata" }));
+        setRun((prev) => {
+          const rawStage = event.stage || prev.errorStage || STAGE_ORDER.find((id) => prev.stages?.[id] === "running") || null;
+          const failedStage = STAGE_ORDER.includes(rawStage) ? rawStage : null;
+          const stages = { ...prev.stages };
+          for (const id of STAGE_ORDER) {
+            if (stages[id] === "running") stages[id] = id === failedStage ? "error" : "pending";
+          }
+          if (failedStage) stages[failedStage] = "error";
+          return {
+            ...prev,
+            running: false,
+            error: event.message || "Bilinmeyen hata",
+            errorDetail: event.detail || "",
+            errorCode: event.errorCode || "",
+            errorStage: failedStage,
+            stages,
+          };
+        });
         navigate = "progress";
       } else if (event.type === "cancelled") {
         if (queueRunRef.current?.active) {
           jobWaiterRef.current?.(event);
           return;
         }
-        setRun((prev) => ({ ...prev, running: false, error: "" }));
+        setRun((prev) => ({ ...prev, running: false, error: "", errorStage: null, errorList: null, stages: Object.fromEntries(Object.entries(prev.stages || {}).map(([k, v]) => [k, v === "running" ? "pending" : v])) }));
         notify("İşlem durduruldu.", "warn");
       }
 
@@ -293,6 +316,25 @@ export default function App() {
     if (!api) return undefined;
     return api.onToolEvent((event) => {
       if (!event) return;
+      /* Model kurulum olayları yt-dlp/indirici durumuyla karıştırılmaz. */
+      if (event.scope === "model" || event.type === "model-error") {
+        if (event.type === "status" || event.type === "progress") {
+          setModelTool((prev) => ({
+            ...prev,
+            busy: true,
+            pct: Number.isFinite(Number(event.percent)) ? Math.max(0, Math.min(100, Number(event.percent))) : prev.pct,
+            message: event.message || prev.message,
+            error: "",
+          }));
+        } else if (event.type === "done") {
+          setModelTool({ busy: false, pct: 100, message: event.message || "Model hazır.", error: "" });
+          checkEnv();
+        } else if (event.type === "error" || event.type === "model-error") {
+          setModelTool({ busy: false, pct: 0, message: "", error: event.message || "Model indirilemedi." });
+          notify(`Model indirilemedi: ${event.message || "bilinmeyen hata"}`, "bad");
+        }
+        return;
+      }
       if (event.type === "progress") setToolPct(event.percent || 0);
       if (event.type === "done") {
         setToolBusy(false);
@@ -304,7 +346,7 @@ export default function App() {
         notify(`İndirici kurulamadı: ${event.message}`, "bad");
       }
     });
-  }, [notify, refreshTool]);
+  }, [notify, refreshTool, checkEnv]);
 
   useEffect(() => {
     if (!api?.onWatchEvent) return undefined;
@@ -495,22 +537,11 @@ export default function App() {
     notify("Kampanya kuralları uygulandı; klipler hazırlanıyor.", "warn");
   }, [notify, prepareCampaign, run.running]);
 
-  const startJob = useCallback(async () => {
-    if (!api) return;
-    if (run.running) {
-      setPage("progress");
-      notify("Zaten çalışan bir iş var.", "warn");
-      return;
-    }
-
-    const sequential = queue.length > 0;
-    const items = sequential ? queue : source ? [queueItemFromSource(source)] : [];
-    if (!items.length) {
-      notify("Önce bir video ekle.", "warn");
-      return;
-    }
+  const executeItems = useCallback(async (items, sequential) => {
+    if (!api || !items?.length) return;
 
     if (!sequential) {
+      setSource(sourceFromQueueItem(items[0]));
       setRun({
         ...emptyRun(),
         running: true,
@@ -520,13 +551,13 @@ export default function App() {
       setResult({ clips: [], projectDir: "", sourceName: "", elapsedMs: 0 });
       setPage("progress");
 
-      const payload = source.kind === "file"
-        ? { sourcePath: source.path, title: source.title || source.name }
+      const payload = items[0].kind === "file"
+        ? { sourcePath: items[0].path, title: items[0].title || items[0].name }
         : {
-          url: source.url,
-          title: source.title,
-          live: source.kind === "live",
-          platform: source.platform || null,
+          url: items[0].url,
+          title: items[0].title,
+          live: items[0].kind === "live",
+          platform: items[0].platform || null,
         };
 
       try {
@@ -536,7 +567,7 @@ export default function App() {
           throw new Error(response?.message || "İş başlatılamadı.");
         }
       } catch (error) {
-        setRun((prev) => ({ ...prev, running: false, error: error.message || String(error) }));
+        setRun((prev) => ({ ...prev, running: false, error: error.message || String(error), errorStage: prev.errorStage || null }));
       }
       return;
     }
@@ -547,7 +578,7 @@ export default function App() {
     setPage("progress");
     let success = 0;
     let lastDone = null;
-    let firstError = "";
+    const failures = [];
 
     for (let i = 0; i < items.length; i += 1) {
       if (queueRunRef.current.cancelled) break;
@@ -579,12 +610,12 @@ export default function App() {
           success += 1;
           lastDone = event;
         } else if (event?.type === "error") {
-          if (!firstError) firstError = `${shortName(item.title, 42)}: ${event.message}`;
+          failures.push({ title: shortName(item.title, 48), message: event.message || "Bilinmeyen hata", stage: event.stage || null });
         } else {
           break;
         }
       } catch (error) {
-        if (!firstError) firstError = `${shortName(item.title, 42)}: ${error.message || error}`;
+        failures.push({ title: shortName(item.title, 48), message: error.message || String(error), stage: null });
       } finally {
         jobWaiterRef.current = null;
       }
@@ -602,21 +633,88 @@ export default function App() {
         sourceName: lastDone.sourceName || "",
         elapsedMs: lastDone.elapsedMs || 0,
       });
+      if (failures.length) {
+        setRun((prev) => ({
+          ...prev,
+          running: false,
+          logs: [...(prev.logs || []), ...failures.map((f) => `Atlanan video — ${f.title}: ${f.message}`)],
+        }));
+        notify(
+          `${success}/${items.length} video tamamlandı. Atlananlar: ${failures.slice(0, 2).map((f) => `${f.title} (${String(f.message).slice(0, 60)})`).join("; ")}`,
+          "warn"
+        );
+      } else {
+        notify(`${success}/${items.length} video tamamlandı.`);
+      }
       setPage("results");
-      notify(
-        sequential
-          ? `${success}/${items.length} video tamamlandı${success < items.length ? `, ${items.length - success} atlandı` : ""}.`
-          : `${(lastDone.clips || []).length} klip hazır. İyi seyirler!`
-      );
     } else if (wasCancelled) {
-      setRun((prev) => ({ ...prev, running: false, error: "" }));
+      setRun((prev) => ({ ...prev, running: false, error: "", errorStage: null, errorList: null }));
       setPage("home");
       notify("Kuyruk durduruldu.", "warn");
     } else {
-      setRun((prev) => ({ ...prev, running: false, error: firstError || "İş tamamlanamadı." }));
+      const allDownload = failures.length > 0 && failures.every((f) => f.stage === "download");
+      setRun((prev) => ({
+        ...prev,
+        running: false,
+        error: failures[0] ? `${failures[0].title}: ${failures[0].message}` : "Hiçbir video işlenemedi.",
+        errorStage: allDownload ? "download" : (failures[0]?.stage || null),
+        errorList: failures.map((f) => `${f.title}: ${f.message}`),
+      }));
       setPage("progress");
     }
-  }, [notify, queue, run.running, source]);
+  }, [api, notify]);
+
+  const startJob = useCallback(async () => {
+    if (!api) return;
+    if (run.running) {
+      setPage("progress");
+      notify("Zaten çalışan bir iş var.", "warn");
+      return;
+    }
+
+    const sequential = queue.length > 0;
+    const items = sequential ? queue : source ? [queueItemFromSource(source)] : [];
+    if (!items.length) {
+      notify("Önce bir video ekle.", "warn");
+      return;
+    }
+    lastJobRef.current = { items, sequential };
+    await executeItems(items, sequential);
+  }, [api, executeItems, notify, queue, run.running, source]);
+
+  const retryJob = useCallback(async () => {
+    if (!api || run.running) return;
+    const last = lastJobRef.current;
+    if (last?.items?.length) {
+      await executeItems(last.items, last.sequential);
+      return;
+    }
+    if (source) {
+      const items = [queueItemFromSource(source)];
+      lastJobRef.current = { items, sequential: false };
+      await executeItems(items, false);
+      return;
+    }
+    setPage("home");
+  }, [api, executeItems, run.running, source]);
+
+  const installModel = useCallback(async (name) => {
+    if (!api?.modelInstall || !name) return { ok: false };
+    setModelTool((prev) => ({ ...prev, busy: true, pct: 0, message: `${name} modeli hazırlanıyor…`, error: "" }));
+    try {
+      const response = await api.modelInstall(name);
+      if (!response?.ok) {
+        setModelTool((prev) => ({ ...prev, busy: false, error: prev.error || response?.message || "Model indirilemedi." }));
+      } else {
+        await checkEnv();
+      }
+      return response;
+    } catch (error) {
+      const message = error?.message || String(error);
+      setModelTool({ busy: false, pct: 0, message: "", error: message });
+      return { ok: false, message };
+    }
+  }, [api, checkEnv]);
 
   const cancelJob = async () => {
     if (!api) return;
@@ -941,6 +1039,7 @@ export default function App() {
     setEditor(null);
     setSource(null);
     setQueue([]);
+    setRun(emptyRun());
     setResult({ clips: [], agents: [], projectDir: "", sourceName: "", elapsedMs: 0 });
     setNotice("");
     setPage("home");
@@ -1301,6 +1400,7 @@ export default function App() {
               source={source}
               result={result}
               onCancel={cancelJob}
+              onRetry={retryJob}
               onHome={newVideo}
               onResults={() => setPage("results")}
             />
@@ -1389,6 +1489,8 @@ export default function App() {
               onCheckEnv={checkEnv}
               onDataRestore={onDataRestore}
               info={info}
+              modelTool={modelTool}
+              onInstallModel={installModel}
             />
           ) : null}
 
@@ -1464,7 +1566,7 @@ export default function App() {
               <p className="wizard-lead">Konuşma modelini seç. <b>Small</b> pakete dahil ve her PC’de çalışır.</p>
               <div className="wizard-models">
                 {MODELS.map((item) => {
-                  const bundled = env?.models?.[item.value] === true;
+                  const available = env?.models?.[item.value] === true;
                   return (
                     <button
                       type="button"
@@ -1474,19 +1576,23 @@ export default function App() {
                     >
                       <b>{item.name}</b>
                       <small>{item.tag} · {item.size}</small>
-                      <span className={bundled ? "ready" : "download"}>{bundled ? "Pakette" : "İndirilecek"}</span>
+                      <span className={available ? "ready" : "download"}>{available ? "Cihazda hazır" : "İndirilecek"}</span>
                     </button>
                   );
                 })}
               </div>
               {env?.models?.[settings.model] === false ? (
-                <button
-                  type="button"
-                  className="btn subtle"
-                  onClick={() => api?.modelInstall?.(settings.model)}
-                >
-                  <Icon name="download" size={14} /> Seçili modeli şimdi indir
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn subtle"
+                    disabled={Boolean(modelTool?.busy)}
+                    onClick={() => installModel(settings.model)}
+                  >
+                    <Icon name="download" size={14} /> {modelTool?.busy ? `İndiriliyor${modelTool.pct ? ` %${modelTool.pct}` : "…"}` : "Seçili modeli şimdi indir"}
+                  </button>
+                  {modelTool?.error ? <p className="field-note" style={{ color: "#ffb0b0" }}>{modelTool.error}</p> : null}
+                </>
               ) : null}
             </div>
           ) : null}

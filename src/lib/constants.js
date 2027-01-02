@@ -80,6 +80,9 @@ export const DEFAULT_SETTINGS = {
   watchEnabled: true,
   watchInterval: 300,
   cookiesFromBrowser: "none",
+  cookiesFile: "",
+  proxy: "",
+  referer: "",
   updateRepo: "",
   onboardingDone: false,
 };

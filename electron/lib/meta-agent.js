@@ -17,7 +17,7 @@ const http = require("node:http");
 const https = require("node:https");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const { generateEmbeddedMeta } = require("./embedded-agent");
 
 let FFMPEG = process.env.KESIT_FFMPEG || "ffmpeg";
@@ -138,24 +138,61 @@ function pickModel(models, configured, hints, exclude = []) {
   return allowed[0] || models[0] || null;
 }
 
-function extractFrames({ sourcePath, start, end, count = 2, workDir }) {
+function killTree(child) {
+  if (!child || !child.pid || child.killed) return;
+  try {
+    if (process.platform === "win32") {
+      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+      killer.on("error", () => { try { child.kill("SIGKILL"); } catch {} });
+    } else {
+      child.kill("SIGKILL");
+    }
+  } catch {
+    try { child.kill("SIGKILL"); } catch {}
+  }
+}
+
+function extractOneFrame(ffmpegArgs, out, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    let child;
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        if (ok && fs.existsSync(out) && fs.statSync(out).size > 0) resolve(true);
+        else resolve(false);
+      } catch { resolve(false); }
+    };
+    try {
+      child = spawn(FFMPEG, ffmpegArgs, { windowsHide: true, stdio: "ignore" });
+    } catch { finish(false); return; }
+    const timer = setTimeout(() => { killTree(child); finish(false); }, timeoutMs);
+    child.on("error", () => finish(false));
+    child.on("close", (code) => finish(code === 0));
+  });
+}
+
+/* Async kare çıkarma: Electron ana sürecini bloklamaz. */
+async function extractFrames({ sourcePath, start, end, count = 2, workDir }) {
   const frames = [];
   const dur = Math.max(0.5, Number(end) - Number(start) || 1);
   const n = Math.max(1, Math.min(3, Number(count) || 2));
+  const dir = workDir || process.cwd();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
   for (let i = 0; i < n; i += 1) {
     const ratio = n === 1 ? 0.5 : 0.2 + (0.6 * i) / (n - 1);
     const time = Math.max(0, Number(start) + dur * ratio);
-    const out = path.join(workDir || process.cwd(), `meta-frame-${Date.now()}-${i}.jpg`);
-    try {
-      const r = spawnSync(FFMPEG, [
-        "-hide_banner", "-loglevel", "error",
-        "-ss", time.toFixed(2), "-i", sourcePath,
-        "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4", "-y", out,
-      ], { windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024 });
-      if (r.status === 0 && fs.existsSync(out) && fs.statSync(out).size > 0) {
-        frames.push({ file: out, data: fs.readFileSync(out).toString("base64"), time });
-      }
-    } catch {}
+    const out = path.join(dir, `meta-frame-${Date.now()}-${process.pid}-${i}.jpg`);
+    const ok = await extractOneFrame([
+      "-hide_banner", "-loglevel", "error",
+      "-ss", time.toFixed(2), "-i", sourcePath,
+      "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4", "-y", out,
+    ], out);
+    if (ok) {
+      try { frames.push({ file: out, data: fs.readFileSync(out).toString("base64"), time }); } catch {}
+    }
   }
   return frames;
 }
@@ -258,12 +295,15 @@ async function generateOllama({ clip, sourceName, language, settings, sourcePath
   const textModel = pickModel(models, settings?.metaAgentModel, ["qwen2.5", "llama", "mistral", "qwen"], VISION_HINTS);
   let visual = "";
   const frames = sourcePath
-    ? extractFrames({ sourcePath, start: clip.start, end: clip.end, count: Number(settings?.metaAgentFrames) || 2, workDir })
+    ? await extractFrames({ sourcePath, start: clip.start, end: clip.end, count: Number(settings?.metaAgentFrames) || 2, workDir })
     : [];
-  if (frames.length && visionModel) {
-    visual = await describeOllamaFrames({ frames, url: baseUrl, model: visionModel, language, timeoutMs, emit });
+  try {
+    if (frames.length && visionModel) {
+      visual = await describeOllamaFrames({ frames, url: baseUrl, model: visionModel, language, timeoutMs, emit });
+    }
+  } finally {
+    cleanupFrames(frames);
   }
-  cleanupFrames(frames);
   const prompt = buildPrompt({ clip, visual, sourceName, language, campaignRules });
   const res = await postJson(`${baseUrl}/api/generate`, {
     model: textModel || models[0], prompt, stream: false, format: "json",
@@ -319,10 +359,14 @@ async function describeExternalFrames({ account, frames, language, timeoutMs, em
 
 async function generateExternal({ account, clip, sourceName, language, sourcePath, workDir, emit, settings, timeoutMs, campaignRules }) {
   const frames = sourcePath
-    ? extractFrames({ sourcePath, start: clip.start, end: clip.end, count: Number(settings?.metaAgentFrames) || 2, workDir })
+    ? await extractFrames({ sourcePath, start: clip.start, end: clip.end, count: Number(settings?.metaAgentFrames) || 2, workDir })
     : [];
-  const visual = await describeExternalFrames({ account, frames, language, timeoutMs, emit });
-  cleanupFrames(frames);
+  let visual = "";
+  try {
+    visual = await describeExternalFrames({ account, frames, language, timeoutMs, emit });
+  } finally {
+    cleanupFrames(frames);
+  }
   const finalPrompt = buildPrompt({ clip, visual, sourceName, language, campaignRules });
   const provider = String(account.provider || "").toLowerCase();
   let rawText = "";
@@ -354,6 +398,26 @@ async function generateExternal({ account, clip, sourceName, language, sourcePat
 
 /* --------------------------- Orkestrasyon --------------------------- */
 
+/* Başarısız olan Ollama / harici sağlayıcı her klip için tekrar tekrar denenip
+   işi dakikalarca dondurmasın diye 5 dakikalık geri çekilme (circuit breaker). */
+const PROVIDER_BACKOFF_MS = 5 * 60 * 1000;
+const providerBackoff = new Map();
+
+function inBackoff(key) {
+  const until = providerBackoff.get(key) || 0;
+  if (until > Date.now()) return true;
+  if (until) providerBackoff.delete(key);
+  return false;
+}
+
+function markBackoff(key) {
+  providerBackoff.set(key, Date.now() + PROVIDER_BACKOFF_MS);
+}
+
+function clearBackoff(key) {
+  providerBackoff.delete(key);
+}
+
 async function generateClipMeta({
   clip,
   sourceName,
@@ -373,21 +437,29 @@ async function generateClipMeta({
     if (account.enabled === false) continue;
     const provider = String(account.provider || "").toLowerCase();
     if (!["gemini", "openai", "openrouter", "groq"].includes(provider)) continue;
+    const backoffKey = `account:${account.id || account.name || provider}`;
+    if (inBackoff(backoffKey)) continue;
     try {
       const meta = await generateExternal({ account, clip, sourceName, language, sourcePath, workDir, emit, settings, timeoutMs, campaignRules });
+      clearBackoff(backoffKey);
       if (emit) emit({ type: "log", message: `AI metadata ajanı: ${account.name || provider} kullanıldı.` });
       return meta;
     } catch (error) {
-      if (emit) emit({ type: "log", message: `${account.name || provider} atlandı: ${String(error?.message || error).slice(0, 140)}` });
+      markBackoff(backoffKey);
+      if (emit) emit({ type: "log", message: `${account.name || provider} atlandı (5 dk yerel ajan kullanılacak): ${String(error?.message || error).slice(0, 140)}` });
     }
   }
 
-  // 2) Yerel Ollama (kuruluysa)
-  if (settings?.metaAgentProvider !== "embedded") {
+  // 2) Yerel Ollama (kuruluysa ve son denemede hata vermediyse)
+  const ollamaKey = `ollama:${String(settings?.metaAgentUrl || "http://127.0.0.1:11434")}`;
+  if (settings?.metaAgentProvider !== "embedded" && !inBackoff(ollamaKey)) {
     try {
-      return await generateOllama({ clip, sourceName, language, settings, sourcePath, workDir, emit, timeoutMs, campaignRules });
+      const meta = await generateOllama({ clip, sourceName, language, settings, sourcePath, workDir, emit, timeoutMs, campaignRules });
+      clearBackoff(ollamaKey);
+      return meta;
     } catch (error) {
-      if (emit) emit({ type: "log", message: `Ollama atlandı: ${String(error?.message || error).slice(0, 140)}` });
+      markBackoff(ollamaKey);
+      if (emit) emit({ type: "log", message: `Ollama atlandı (5 dk boyunca yerel gömülü ajan kullanılacak): ${String(error?.message || error).slice(0, 140)}` });
     }
   }
 
@@ -405,5 +477,7 @@ module.exports = {
   extractJson,
   normalizeTags,
   availableModels,
+  extractFrames,
   generateEmbeddedMeta,
+  _providerBackoff: providerBackoff,
 };

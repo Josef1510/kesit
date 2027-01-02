@@ -128,11 +128,39 @@ function DataPanel({ info, onRestore }) {
 
 export default function SettingsPage({
   settings, update, env, tool, toolBusy, toolPct, onInstallTool, onPickFolder, onReset, onCheckEnv, onRestore, info,
+  modelTool, onInstallModel,
 }) {
   const [tab, setTab] = useState("start");
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [proxyDraft, setProxyDraft] = useState(null);
+  const [refererDraft, setRefererDraft] = useState(null);
+  const [authMsg, setAuthMsg] = useState("");
   const model = MODELS.find((item) => item.value === settings.model) || MODELS[0];
+
+  const pickCookiesFile = async () => {
+    setAuthMsg("");
+    const res = await window.kesit?.dlPickCookies?.();
+    if (res?.ok && res.file) update({ cookiesFile: res.file });
+  };
+
+  const clearCookiesFile = async () => {
+    setAuthMsg("");
+    update({ cookiesFile: "" });
+    await window.kesit?.dlSavePrefs?.({ cookiesFile: "" });
+  };
+
+  const commitAuthDraft = async (key, value, resetDraft) => {
+    const trimmed = String(value || "").trim();
+    const res = await window.kesit?.dlSavePrefs?.({ [key]: trimmed });
+    if (res && res.ok === false) {
+      setAuthMsg(res.message || "Girdi doğrulanamadı; önceki geçerli değer korunuyor.");
+      return;
+    }
+    setAuthMsg("");
+    update({ [key]: trimmed });
+    resetDraft(null);
+  };
 
   const checkUpdate = async () => {
     setUpdateBusy(true);
@@ -411,8 +439,9 @@ export default function SettingsPage({
               <span className="tiny-badge">Yerel · ücretsiz</span>
             </div>
             <p className="panel-copy">
-              Model yalnızca ilk kullanımda indirilir ve bilgisayarında saklanır. Daha büyük model daha doğru Türkçe verir,
-              karşılığında daha fazla RAM ve süre ister.
+              Modeller kalıcı olarak uygulama veri klasöründe (veya mevcut Hugging Face önbelleğinde) saklanır; yeniden açılışta silinmez.
+              Daha büyük model daha doğru Türkçe verir, karşılığında daha fazla RAM ve süre ister.
+              {env?.modelsDir ? <span className="field-note" style={{ display: "block", marginTop: 4 }} title={env.modelsDir}>Kurulum klasörü: {env.modelsDir}</span> : null}
             </p>
             <div className="model-grid">
               {MODELS.map((item) => (
@@ -436,12 +465,32 @@ export default function SettingsPage({
               ))}
             </div>
             <div className="engine-status wide">
-              <span className="dot ok" /> Seçili model: <b>{model.name}</b>
+              <span className={`dot ${env?.models?.[settings.model] ? "ok" : "bad"}`} /> Seçili model: <b>{model.name}</b>
+              <span>({env?.models?.[settings.model] ? "bu cihazda hazır" : "yerel dosya bulunamadı"})</span>
               <span className="sep" />
-              <span className="dot ok" /> Cihaz: <b>CPU</b>
+              <span className="dot ok" /> Cihaz: <b>Otomatik (CUDA varsa, yoksa CPU)</b>
               <span className="sep" />
               <span className="dot ok" /> Dil: <b>{settings.language === "auto" ? "Otomatik" : settings.language.toUpperCase()}</b>
             </div>
+            {env?.models?.[settings.model] === false || modelTool?.error || modelTool?.message ? (
+              <div className="progress-actions" style={{ marginTop: 12 }}>
+                {env?.models?.[settings.model] === false ? (
+                  <button
+                    type="button"
+                    className="btn subtle"
+                    disabled={Boolean(modelTool?.busy)}
+                    onClick={() => onInstallModel ? onInstallModel(settings.model) : window.kesit?.modelInstall?.(settings.model)}
+                  >
+                    <Icon name="download" size={14} /> {modelTool?.busy ? `İndiriliyor${modelTool.pct ? ` %${modelTool.pct}` : "…"}` : `${model.name} modelini indir`}
+                  </button>
+                ) : null}
+                {modelTool?.message && !modelTool?.error ? <span className="field-note">{modelTool.message}</span> : null}
+                {modelTool?.error ? <span className="field-note" style={{ color: "#ffb0b0" }}>{modelTool.error}</span> : null}
+              </div>
+            ) : null}
+            <p className="field-note" style={{ marginTop: 10 }}>
+              Seçtiğin model yerel olarak yoksa uygulama önce yerel önbelleği arar; o da yoksa indirme yerine bilgisayardaki yedek modelle devam eder ve bunu günlüğe yazar.
+            </p>
           </section>
         </div>
       ) : null}
@@ -674,7 +723,8 @@ export default function SettingsPage({
               </div>
             </div>
             <p className="field-note">
-              Bildirimler ve izleme kontrolü yalnızca <b>sen düğmeye bastığında</b> çalışır; arka planda zamanlayıcıyla otomatik tarama yapılmaz.
+              <b>Kampanya değişiklik bildirimleri</b> yalnızca kampanya kontrolünü sen çalıştırdığında tetiklenir; kampanyalar için arka plan zamanlayıcısı yoktur.
+              <b> Canlı kanal izleme</b> ise aşağıdaki “Otomatik kanal izleme” açıkken ve izleme listesinde kanal varken uygulama açık olduğu sürece arka planda çalışır.
             </p>
           </section>
 
@@ -697,6 +747,46 @@ export default function SettingsPage({
                 Kapalıysa yalnızca herkese açık yayınlar çalışır. Çerezler yalnızca bu bilgisayarda kalır.
               </p>
             </div>
+            <div className="field">
+              <label>cookies.txt dosyası (isteğe bağlı — 403 / oturum hataları için)</label>
+              <div className="progress-actions">
+                <button type="button" className="btn subtle" onClick={pickCookiesFile}>
+                  <Icon name="folder" size={14} /> {settings.cookiesFile ? "Başka dosya seç" : "cookies.txt seç"}
+                </button>
+                {settings.cookiesFile ? (
+                  <button type="button" className="btn ghost" onClick={clearCookiesFile}>Temizle</button>
+                ) : null}
+              </div>
+              {settings.cookiesFile ? (
+                <p className="field-note" title={settings.cookiesFile}>Seçili dosya: {settings.cookiesFile} (tarayıcı çerezlerinin önüne geçer)</p>
+              ) : null}
+            </div>
+            <div className="two-col">
+              <div className="field">
+                <label>Proxy (isteğe bağlı)</label>
+                <input
+                  type="text"
+                  placeholder="http://127.0.0.1:7890 veya socks5://…"
+                  value={proxyDraft !== null ? proxyDraft : (settings.proxy || "")}
+                  onChange={(event) => setProxyDraft(event.target.value)}
+                  onBlur={() => { if (proxyDraft !== null) commitAuthDraft("proxy", proxyDraft, setProxyDraft); }}
+                />
+              </div>
+              <div className="field">
+                <label>Referer başlığı (isteğe bağlı)</label>
+                <input
+                  type="text"
+                  placeholder="https://ornek-site.com/"
+                  value={refererDraft !== null ? refererDraft : (settings.referer || "")}
+                  onChange={(event) => setRefererDraft(event.target.value)}
+                  onBlur={() => { if (refererDraft !== null) commitAuthDraft("referer", refererDraft, setRefererDraft); }}
+                />
+              </div>
+            </div>
+            {authMsg ? <p className="field-note" style={{ color: "#ffb0b0" }}>{authMsg}</p> : null}
+            <p className="field-note">
+              Çerez dosyası, proxy ve Referer; Ana sayfa video indirme, kanal ön kontrolü, canlı kayıt, izleme kontrolleri ve Tam Video İndir için birlikte kullanılır.
+            </p>
             <div className="two-col">
               <div className="field">
                 <label>Otomatik kanal izleme</label>
@@ -709,7 +799,7 @@ export default function SettingsPage({
                 </select>
               </div>
               <div className="field">
-                <label>Varsayılan kontrol sıklığı</label>
+                <label>Yeni eklenen kanallar için kontrol sıklığı</label>
                 <select
                   value={Number(settings.watchInterval) || 300}
                   onChange={(event) => update({ watchInterval: Number(event.target.value) })}
@@ -723,8 +813,9 @@ export default function SettingsPage({
               </div>
             </div>
             <p className="field-note">
-              İzleme listesini <b>Canlı izleme</b> sayfasından yönetirsin. Uygulama açık olduğu sürece
-              kanallar arka planda kontrol edilir.
+              İzleme listesini <b>Canlı izleme</b> sayfasından yönetirsin. <b>Otomatik kanal izleme</b> açıkken ve listede kanal varken
+              uygulama açık olduğu sürece kanallar kendi kontrol sıklığıyla (varsayılan 5 dk) arka planda denetlenir.
+              Otomatik kanal izleme kapalıysa arka plan taraması yapılmaz; liste boşken hiçbir kanal sorgusu gönderilmez.
             </p>
           </section>
 

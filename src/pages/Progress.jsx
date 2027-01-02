@@ -3,7 +3,7 @@ import Icon from "../lib/icons.jsx";
 import { STAGES, STAGE_ORDER } from "../lib/constants.js";
 import { fmtDuration, shortName } from "../lib/format.js";
 
-export default function Progress({ run, source, onCancel, onHome, result, onResults }) {
+export default function Progress({ run, source, onCancel, onRetry, onHome, result, onResults }) {
   const [elapsed, setElapsed] = useState(0);
   const [showLogs, setShowLogs] = useState(false);
 
@@ -21,8 +21,13 @@ export default function Progress({ run, source, onCancel, onHome, result, onResu
   const offset = circumference - (percent / 100) * circumference;
   const doneCount = STAGE_ORDER.filter((id) => run.stages?.[id] === "done").length;
   const activeStage = STAGE_ORDER.find((id) => run.stages?.[id] === "running");
+  const failedStage = run.errorStage || STAGE_ORDER.find((id) => run.stages?.[id] === "error") || activeStage;
+  const isLiveSource = source?.kind === "live" || source?.isLive;
+  const errorTitle = failedStage === "download"
+    ? (isLiveSource ? "Canlı yayın kaydedilemedi" : "Video indirilemedi")
+    : "Klip oluşturulamadı";
   const title = source?.title || source?.name || "Videon";
-  const stageLabel = (id) => (id === "download" && source?.kind === "live" ? "Canlı yayın kaydediliyor" : STAGES[id]);
+  const stageLabel = (id) => (id === "download" && isLiveSource ? "Canlı yayın kaydediliyor" : STAGES[id]);
 
   const eta = run.running && percent > 2
     ? Math.max(0, Math.round((elapsed * (100 - percent)) / percent))
@@ -77,11 +82,34 @@ export default function Progress({ run, source, onCancel, onHome, result, onResu
             <div className="progress-track" aria-hidden="true"><span style={{ width: `${percent}%` }} /></div>
 
             {run.error ? (
-              <div className="run-error">
-                <Icon name="alert" size={16} />
-                <div>
-                  <b>Klip oluşturulamadı</b>
-                  <p>{run.error}</p>
+              <div className="run-error-block">
+                <div className="run-error">
+                  <Icon name="alert" size={16} />
+                  <div>
+                    <b>{errorTitle}</b>
+                    <p>{run.error}</p>
+                    {run.errorDetail ? (
+                      <details className="run-error-detail">
+                        <summary>Teknik ayrıntı</summary>
+                        <p>{run.errorDetail}</p>
+                      </details>
+                    ) : null}
+                    {Array.isArray(run.errorList) && run.errorList.length ? (
+                      <ul className="run-error-list">
+                        {run.errorList.slice(1).map((line, idx) => <li key={idx}>{line}</li>)}
+                      </ul>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="run-error-actions">
+                  {onRetry ? (
+                    <button type="button" className="btn primary" onClick={onRetry}>
+                      <Icon name="refresh" size={15} /> Tekrar dene
+                    </button>
+                  ) : null}
+                  <button type="button" className="btn ghost" onClick={onHome}>
+                    <Icon name="home" size={15} /> Ana sayfaya dön
+                  </button>
                 </div>
               </div>
             ) : run.running ? (
@@ -110,11 +138,11 @@ export default function Progress({ run, source, onCancel, onHome, result, onResu
             return (
               <li key={id} className={state}>
                 <span className="stage-icon">
-                  {state === "done" ? <Icon name="check" size={13} /> : state === "running" ? <span className="spin" /> : null}
+                  {state === "done" ? <Icon name="check" size={13} /> : state === "error" ? <Icon name="x" size={13} /> : state === "running" ? <span className="spin" /> : null}
                 </span>
                 <span className="stage-name">{stageLabel(id)}</span>
                 <span className="stage-tag">
-                  {state === "done" ? "tamam" : state === "running" ? "çalışıyor" : "bekliyor"}
+                  {state === "done" ? "tamam" : state === "error" ? "hata" : state === "running" ? "çalışıyor" : "bekliyor"}
                 </span>
               </li>
             );

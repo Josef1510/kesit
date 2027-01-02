@@ -2681,6 +2681,50 @@ input[type="range"]::-moz-range-thumb {
   white-space: pre-wrap;
 }
 
+.run-error > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.run-error-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.run-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.run-error-detail {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #d88c8c;
+}
+
+.run-error-detail summary {
+  cursor: pointer;
+}
+
+.run-error-detail p {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #d88c8c;
+}
+
+.run-error-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: #f0b4b4;
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-height: 140px;
+  overflow: auto;
+}
+
 .run-stages {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -2749,8 +2793,21 @@ input[type="range"]::-moz-range-thumb {
   letter-spacing: 0.04em;
 }
 
+.run-stages li.error {
+  border-color: rgba(255, 90, 90, 0.36);
+  background: rgba(255, 90, 90, 0.08);
+  color: #ffb4b4;
+}
+
+.run-stages li.error .stage-icon {
+  border-color: rgba(255, 90, 90, 0.5);
+  background: rgba(255, 90, 90, 0.16);
+  color: #ff8c8c;
+}
+
 .run-stages li.done .stage-tag { color: rgba(88, 224, 165, 0.7); }
 .run-stages li.running .stage-tag { color: rgba(255, 176, 58, 0.8); }
+.run-stages li.error .stage-tag { color: #ff9c9c; }
 
 .spin {
   display: block;

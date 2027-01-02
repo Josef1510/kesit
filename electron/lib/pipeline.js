@@ -81,6 +81,105 @@ function modelsDir() {
     : path.join(__dirname, "..", "..", "models");
 }
 
+function userModelsDir() {
+  return path.join(app.getPath("userData"), "models");
+}
+
+function kesitTempRoot() {
+  const base = process.env.KESIT_TEMP_ROOT && String(process.env.KESIT_TEMP_ROOT).trim()
+    ? String(process.env.KESIT_TEMP_ROOT).trim()
+    : app.getPath("temp");
+  return path.join(base, "kesit");
+}
+
+function killProcessTree(child) {
+  if (!child || !child.pid || child.killed) return;
+  try {
+    if (process.platform === "win32") {
+      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+      killer.on("error", () => { try { child.kill("SIGKILL"); } catch {} });
+    } else {
+      child.kill("SIGKILL");
+    }
+  } catch {
+    try { child.kill("SIGKILL"); } catch {}
+  }
+}
+
+/* Yalnızca 72 saatten eski job / rerender / scenes önekli geçici klasörleri budar;
+   aktif işlere ve bugünkü klasörlere asla dokunmaz. */
+function pruneOldTempJobs(maxAgeMs = 72 * 60 * 60 * 1000) {
+  try {
+    const root = kesitTempRoot();
+    if (!fs.existsSync(root)) return;
+    const now = Date.now();
+    for (const entry of fs.readdirSync(root)) {
+      if (!/^(job|rerender|scenes)-/.test(entry)) continue;
+      const full = path.join(root, entry);
+      try {
+        const st = fs.statSync(full);
+        if (now - st.mtimeMs > maxAgeMs) fs.rmSync(full, { recursive: true, force: true });
+      } catch { /* meşgul klasör atlanır */ }
+    }
+  } catch { /* budama hatası iş akışını durdurmaz */ }
+}
+
+/* Kalıcı kaynak önbelleği: eski projelerin proje.json/rerender erişimi için 30 gün / 20 GB sınırı. */
+function pruneSourceCache(dir, maxAgeMs = 30 * 24 * 60 * 60 * 1000, maxBytes = 20 * 1024 * 1024 * 1024) {
+  try {
+    const now = Date.now();
+    const items = [];
+    let total = 0;
+    for (const entry of fs.readdirSync(dir)) {
+      const full = path.join(dir, entry);
+      try {
+        const st = fs.statSync(full);
+        if (!st.isFile()) continue;
+        if (now - st.mtimeMs > maxAgeMs) {
+          fs.rmSync(full, { force: true });
+          continue;
+        }
+        items.push({ full, size: st.size, mtime: st.mtimeMs });
+        total += st.size;
+      } catch {}
+    }
+    items.sort((a, b) => a.mtime - b.mtime);
+    for (const item of items) {
+      if (total <= maxBytes) break;
+      try { fs.rmSync(item.full, { force: true }); total -= item.size; } catch {}
+    }
+  } catch {}
+}
+
+/* İndirilen/kaydedilen dosyayı geçici job klasöründen kalıcı önbelleğe taşır.
+   job-* klasörü iş bitince silindiği için proje.json bu kalıcı yolu saklar. */
+function persistSourceFile(filePath, keyHint = "") {
+  if (!filePath || !fs.existsSync(filePath)) return filePath;
+  try {
+    const targetDir = path.join(app.getPath("userData"), "cache", "sources");
+    fs.mkdirSync(targetDir, { recursive: true });
+    const ext = path.extname(filePath) || ".mp4";
+    const base = safeName(path.basename(filePath, ext)) || "kaynak";
+    const hash = crypto.createHash("sha1").update(String(keyHint || filePath)).digest("hex").slice(0, 10);
+    const dest = path.join(targetDir, `${base}-${hash}${ext}`);
+    const size = fs.statSync(filePath).size;
+    try {
+      if (fs.existsSync(dest) && fs.statSync(dest).size === size) {
+        fs.unlinkSync(filePath);
+      } else {
+        fs.renameSync(filePath, dest);
+      }
+    } catch {
+      fs.copyFileSync(filePath, dest);
+      try { fs.unlinkSync(filePath); } catch {}
+    }
+    pruneSourceCache(targetDir);
+    return dest;
+  } catch {
+    return filePath;
+  }
+}
+
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
@@ -242,7 +341,7 @@ function safeName(name) {
     .slice(0, 60) || "video";
 }
 
-function spawnPython(script, args, { onJson, signal, cwd } = {}) {
+function spawnPython(script, args, { onJson, signal, cwd, timeoutMs = 20 * 60 * 1000 } = {}) {
   return new Promise((resolve, reject) => {
     const { resolvePython } = require("./python");
     const python = resolvePython();
@@ -260,6 +359,7 @@ function spawnPython(script, args, { onJson, signal, cwd } = {}) {
         ...process.env,
         PYTHONIOENCODING: "utf-8",
         PYTHONUTF8: "1",
+        KESIT_USER_MODELS_DIR: userModelsDir(),
         KESIT_MODELS_DIR: modelsDir(),
         HF_HUB_OFFLINE: "1",
         TRANSFORMERS_OFFLINE: "1",
@@ -269,6 +369,14 @@ function spawnPython(script, args, { onJson, signal, cwd } = {}) {
     let stderr = "";
     let buffer = "";
     let detachAbort = null;
+    let timer = null;
+    let timedOut = false;
+    let settled = false;
+
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (detachAbort && signal) signal.removeEventListener("abort", detachAbort);
+    };
 
     child.stdout.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
@@ -291,15 +399,25 @@ function spawnPython(script, args, { onJson, signal, cwd } = {}) {
     });
 
     child.on("error", (error) => {
-      if (detachAbort && signal) signal.removeEventListener("abort", detachAbort);
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(new Error(`Python başlatılamadı (${python}): ${error.message}`));
     });
 
     child.on("close", (code) => {
-      if (detachAbort && signal) signal.removeEventListener("abort", detachAbort);
-      if (signal?.aborted) {
-        const error = new Error("İptal edildi");
-        error.cancelled = true;
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (signal?.aborted || timedOut) {
+        if (signal?.aborted && !timedOut) {
+          const error = new Error("İptal edildi");
+          error.cancelled = true;
+          reject(error);
+          return;
+        }
+        const error = new Error(`Python işlemi zaman aşımına uğradı (${script}, ${Math.round(timeoutMs / 60000)} dk): işlem durduruldu.`);
+        error.timedOut = true;
         reject(error);
         return;
       }
@@ -311,11 +429,19 @@ function spawnPython(script, args, { onJson, signal, cwd } = {}) {
       resolve();
     });
 
+    if (Number(timeoutMs) > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        killProcessTree(child);
+      }, Number(timeoutMs));
+    }
+
     if (signal) {
       if (signal.aborted) {
-        child.kill("SIGKILL");
+        killProcessTree(child);
       } else {
-        detachAbort = () => child.kill("SIGKILL");
+        detachAbort = () => killProcessTree(child);
         signal.addEventListener("abort", detachAbort, { once: true });
       }
     }
@@ -908,6 +1034,7 @@ async function runPipeline({ payload, settings, emit }) {
   const totalWeight = () => Object.values(activeWeights).reduce((a, b) => a + b, 0);
 
   const stageEvent = (stage, status, extra = {}) => {
+    if (status === "running") overall.stage = stage;
     emit({
       type: "stage",
       stage,
@@ -935,15 +1062,27 @@ async function runPipeline({ payload, settings, emit }) {
     emit({ type: "progress", percent: Math.round(overall.fraction * 100), stage });
   };
 
+  let workDir = null;
+  let chatSession = null;
+  let transcriptFailed = null;
+  const warnings = [];
+
   try {
+    pruneOldTempJobs();
     const jobId = `job-${Date.now()}`;
-    const workDir = path.join(app.getPath("temp"), "kesit", jobId);
+    workDir = path.join(kesitTempRoot(), jobId);
     fs.mkdirSync(workDir, { recursive: true });
 
     let sourcePath = payload?.sourcePath;
-    let chatSession = null;
     let chatStoppedElapsed = 0;
     let chatRawPeaks = [];
+
+    const authOpts = {
+      cookiesFromBrowser: settings.cookiesFromBrowser,
+      cookiesFile: settings.cookiesFile,
+      proxy: settings.proxy,
+      referer: settings.referer,
+    };
 
     /* 0. indirme / canlı kayıt (opsiyonel) */
     if (payload?.live && payload?.url) {
@@ -964,15 +1103,20 @@ async function runPipeline({ payload, settings, emit }) {
         emit({ type: "log", message: "yt-dlp kuruluyor (bir kez)..." });
         await ytdlp.install((f) => progress("download", clamp(f, 0, 1) * 0.1, null));
       }
-      sourcePath = await ytdlp.record(payload.url, workDir, {
-        seconds: liveSeconds,
-        cookiesFromBrowser: settings.cookiesFromBrowser,
-        signal,
-        onProgress: (f) => progress("download", 0.1 + clamp(f, 0, 1) * 0.9),
-        onLine: (line) => {
-          if (/ERROR|error/i.test(line)) emit({ type: "log", message: line.slice(0, 200) });
-        },
-      });
+      try {
+        sourcePath = await ytdlp.record(payload.url, workDir, {
+          ...authOpts,
+          seconds: liveSeconds,
+          signal,
+          onProgress: (f) => progress("download", 0.1 + clamp(f, 0, 1) * 0.9),
+          onLine: (line) => {
+            if (/ERROR|error/i.test(line)) emit({ type: "log", message: line.slice(0, 200) });
+          },
+        });
+      } catch (error) {
+        error.stage = "download";
+        throw error;
+      }
       if (chatSession) {
         try {
           chatSession.stop();
@@ -993,20 +1137,34 @@ async function runPipeline({ payload, settings, emit }) {
         emit({ type: "log", message: "yt-dlp kuruluyor (bir kez)..." });
         await ytdlp.install((f) => progress("download", clamp(f, 0, 1) * 0.15, null));
       }
-      sourcePath = await ytdlp.download(payload.url, workDir, {
-        cookiesFromBrowser: settings.cookiesFromBrowser,
-        signal,
-        onProgress: (f) => progress("download", 0.15 + clamp(f, 0, 1) * 0.85),
-        onLine: (line) => {
-          if (/\[download\]/.test(line)) emit({ type: "log", message: line.slice(0, 180) });
-        },
-      });
+      try {
+        sourcePath = await ytdlp.download(payload.url, workDir, {
+          ...authOpts,
+          signal,
+          onProgress: (f) => progress("download", 0.15 + clamp(f, 0, 1) * 0.85),
+          onLine: (line) => {
+            if (/\[download\]/.test(line)) emit({ type: "log", message: line.slice(0, 180) });
+          },
+        });
+      } catch (error) {
+        error.stage = "download";
+        throw error;
+      }
       emit({ type: "log", message: `Video indirildi: ${path.basename(sourcePath)}` });
       progress("download", 1);
       finishStage("download");
     }
 
-    if (!sourcePath || !fs.existsSync(sourcePath)) throw new Error("Kaynak video bulunamadı.");
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      const missingError = new Error("Kaynak video bulunamadı.");
+      missingError.stage = payload?.url ? "download" : "probe";
+      throw missingError;
+    }
+
+    /* İndirilen/kaydedilen video geçici job klasörü silinse de proje için kalıcı kalsın. */
+    if (payload?.url) {
+      sourcePath = persistSourceFile(sourcePath, payload.url);
+    }
 
     /* 1. probe */
     stageEvent("probe", "running");
@@ -1085,7 +1243,7 @@ async function runPipeline({ payload, settings, emit }) {
         await spawnPython(
           "transcribe.py",
           ["--audio", wav, "--model", settings.model || "small", "--language", language, "--out", transcriptPath],
-          { signal, onJson: onPythonMessage }
+          { signal, timeoutMs: 45 * 60 * 1000, onJson: onPythonMessage }
         );
         if (!fs.existsSync(transcriptPath)) throw new Error("Transkript dosyası oluşmadı.");
         transcript = readJson(transcriptPath);
@@ -1101,8 +1259,13 @@ async function runPipeline({ payload, settings, emit }) {
           }
         }
       } catch (error) {
-        if (error.cancelled) throw error;
-        emit({ type: "log", message: `Konuşma yazıya çevrilemedi (${String(error?.message || error).slice(0, 120)}); görsel/sahne moduyla devam ediliyor.` });
+        if (error.cancelled || signal.aborted) throw error;
+        const rawLines = String(error?.message || error).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        const shortReason = (rawLines[rawLines.length - 1] || "bilinmeyen hata").slice(0, 200);
+        transcriptFailed = shortReason;
+        warnings.push(`Konuşma yazıya çevrilemedi: ${transcriptFailed} (konuşma yerine görsel/sahne analizi kullanıldı)`);
+        emit({ type: "log", message: `Konuşma yazıya çevrilemedi: ${transcriptFailed}` });
+        emit({ type: "log", message: "Konuşma yerine görsel/sahne analizi ve ses enerjisi ile devam ediliyor; klip altyazısız üretilebilir." });
         transcript = { segments: [], words: [], language };
       }
       finishStage("transcribe");
@@ -1145,7 +1308,9 @@ async function runPipeline({ payload, settings, emit }) {
     let noSpeech = false;
     if (!segments.length) {
       noSpeech = true;
-      emit({ type: "log", message: "Konuşma bulunamadı; sessiz/görsel mod devrede: sahne kesimi ve ses enerjisine göre klip aranacak." });
+      if (!transcriptFailed) {
+        emit({ type: "log", message: "Konuşma bulunamadı; sessiz/görsel mod devrede: sahne kesimi ve ses enerjisine göre klip aranacak." });
+      }
     } else {
       emit({ type: "log", message: `Transkript hazır: ${segments.length} cümle, ${words.length} kelime.` });
     }
@@ -1539,6 +1704,7 @@ async function runPipeline({ payload, settings, emit }) {
         coverage: Number(transcriptCoverage.toFixed(3)),
       },
       chat: { peaks: chatPeaks.length },
+      warnings,
       campaign: {
         enabled: campaign,
         targetLength,
@@ -1628,6 +1794,7 @@ async function runPipeline({ payload, settings, emit }) {
         sourceProvider: campaignInfo?.sourceProvider || "",
         sourceType: campaignInfo?.sourceType || "",
       } : null,
+      warnings,
       elapsedMs: Date.now() - overall.started,
     });
     activeController = null;
@@ -1637,9 +1804,30 @@ async function runPipeline({ payload, settings, emit }) {
     if (error.cancelled || signal.aborted) {
       emit({ type: "cancelled" });
     } else {
-      emit({ type: "error", message: error.message || String(error) });
+      const failedStage = error.stage || overall.stage || null;
+      if (failedStage) {
+        try { stageEvent(failedStage, "error"); } catch { /* yoksay */ }
+      }
+      const rawMessage = String(error.message || error);
+      const detailText = error.detail || error.errorDetail || (error.userMessage && error.userMessage !== rawMessage ? rawMessage : "");
+      emit({
+        type: "error",
+        message: error.userMessage || rawMessage,
+        detail: detailText ? String(detailText).slice(0, 600) : undefined,
+        errorCode: error.errorCode || null,
+        stage: failedStage,
+      });
     }
     throw error;
+  } finally {
+    activeController = null;
+    if (chatSession) {
+      try { chatSession.stop(); } catch { /* yoksay */ }
+      chatSession = null;
+    }
+    if (workDir) {
+      try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* meşgulse sonra budanır */ }
+    }
   }
 }
 
@@ -1916,7 +2104,7 @@ async function rerenderClip({ projectDir, clipIndex, edit, emit = () => {}, crea
   const faces = [];
   const clipsDir = path.join(projectDir, "klipler");
   fs.mkdirSync(clipsDir, { recursive: true });
-  const workDir = path.join(app.getPath("temp"), "kesit", `rerender-${Date.now()}`);
+  const workDir = path.join(kesitTempRoot(), `rerender-${Date.now()}`);
   fs.mkdirSync(workDir, { recursive: true });
   const locale = captionLocaleFor(summary.transcript?.language || baseSettings.language);
 
@@ -2139,7 +2327,7 @@ async function renderSceneClip({ projectDir, sceneIds = [], options = {}, emit =
   const allWords = clips.flatMap((clip) => Array.isArray(clip.words) ? clip.words : []);
   const allSentences = clips.flatMap((clip) => Array.isArray(clip.sentences) ? clip.sentences : []);
 
-  const workDir = path.join(app.getPath("temp"), "kesit", `scenes-${Date.now()}`);
+  const workDir = path.join(kesitTempRoot(), `scenes-${Date.now()}`);
   const segmentDir = path.join(workDir, "segments");
   fs.mkdirSync(segmentDir, { recursive: true });
   const clipsDir = path.join(projectDir, "klipler");
@@ -2307,4 +2495,12 @@ async function renderSceneClip({ projectDir, sceneIds = [], options = {}, emit =
   }
 }
 
-module.exports = { startPipeline, cancelPipeline, buildSrt, rerenderClip, renderSceneClip, normalizeOutputAudio };
+module.exports = {
+  startPipeline,
+  cancelPipeline,
+  buildSrt,
+  rerenderClip,
+  renderSceneClip,
+  normalizeOutputAudio,
+  _test: { spawnPython, persistSourceFile, pruneOldTempJobs, kesitTempRoot },
+};

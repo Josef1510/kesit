@@ -503,10 +503,10 @@ function createDownloader(deps = {}) {
             next.error = "";
             next.finishedAt = new Date().toISOString();
           } else {
-            const cls = err?.userMessage
-              ? { code: "preflight", message: err.userMessage }
-              : err?.errorCode
-                ? { code: err.errorCode, message: err.message }
+            const cls = err?.errorCode
+              ? { code: err.errorCode, message: err.userMessage || err.message }
+              : err?.userMessage
+                ? { code: "preflight", message: err.userMessage }
                 : (yt.classifyError ? yt.classifyError(err?.message || String(err)) : { code: "generic", message: String(err?.message || err) });
             next.status = "error";
             next.stageLabel = "Hata";
@@ -580,7 +580,7 @@ function createDownloader(deps = {}) {
         return { ok: true, info: { ...info, platform: platformName, url } };
       } catch (err) {
         if (err?.cancelled) return { ok: false, cancelled: true, message: "Analiz iptal edildi." };
-        if (err?.errorCode) return { ok: false, message: err.message, errorCode: err.errorCode };
+        if (err?.errorCode) return { ok: false, message: err.userMessage || err.message, errorCode: err.errorCode };
         const cls = yt.classifyError ? yt.classifyError(err?.message || String(err)) : { code: "generic", message: err.message };
         return { ok: false, message: cls.message, errorCode: cls.code };
       }

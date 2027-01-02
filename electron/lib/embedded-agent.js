@@ -10,7 +10,7 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
-const { spawn, spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const campaignEngine = require("./campaign-rules");
 
 let FFMPEG = process.env.KESIT_FFMPEG || "ffmpeg";
@@ -18,9 +18,32 @@ try { FFMPEG = process.env.KESIT_FFMPEG || require("./media").FFMPEG || "ffmpeg"
 let PYTHON = process.env.KESIT_PYTHON || "python";
 try { PYTHON = require("./python").resolvePython(); } catch {}
 
+function isPackagedApp() {
+  try { if (require("electron").app?.isPackaged) return true; } catch { /* düz Node testi */ }
+  return process.env.KESIT_PACKAGED === "1";
+}
+
 function pythonScript(name) {
-  const packaged = process.env.KESIT_PACKAGED === "1";
-  return packaged ? path.join(process.env.KESIT_RESOURCES || "", "python", name) : path.join(__dirname, "..", "..", "python", name);
+  /* Paketli EXE'de .py dosyaları app.asar içinde DEĞİL, resources/python altında durur. */
+  if (isPackagedApp()) {
+    const res = process.env.KESIT_RESOURCES || process.resourcesPath || "";
+    return path.join(res, "python", name);
+  }
+  return path.join(__dirname, "..", "..", "python", name);
+}
+
+function killTree(child) {
+  if (!child || !child.pid || child.killed) return;
+  try {
+    if (process.platform === "win32") {
+      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+      killer.on("error", () => { try { child.kill("SIGKILL"); } catch {} });
+    } else {
+      child.kill("SIGKILL");
+    }
+  } catch {
+    try { child.kill("SIGKILL"); } catch {}
+  }
 }
 
 const STOP = new Set(`
@@ -117,41 +140,66 @@ function makeHashtags(text, visualTags, existing, language) {
   return out;
 }
 
-function extractFrames({ sourcePath, start, end, count = 2, workDir }) {
+function extractOneFrame(ffmpegArgs, out, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    let child;
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        if (ok && fs.existsSync(out) && fs.statSync(out).size > 0) resolve(out);
+        else resolve(null);
+      } catch { resolve(null); }
+    };
+    try {
+      child = spawn(FFMPEG, ffmpegArgs, { windowsHide: true, stdio: "ignore" });
+    } catch { finish(false); return; }
+    const timer = setTimeout(() => { killTree(child); finish(false); }, timeoutMs);
+    child.on("error", () => finish(false));
+    child.on("close", (code) => finish(code === 0));
+  });
+}
+
+/* Async: ana süreci/UI'ı bloklamaz (eskiden spawnSync ile klip başına saniyelerce kilitleniyordu). */
+async function extractFrames({ sourcePath, start, end, count = 2, workDir }) {
   const frames = [];
   const dur = Math.max(0.5, Number(end) - Number(start) || 1);
   const n = Math.max(1, Math.min(3, Number(count) || 2));
+  const dir = workDir || process.cwd();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
   for (let i = 0; i < n; i += 1) {
     const ratio = n === 1 ? 0.5 : 0.2 + (0.6 * i) / (n - 1);
     const time = Math.max(0, Number(start) + dur * ratio);
-    const out = path.join(workDir || process.cwd(), `embedded-frame-${Date.now()}-${i}.jpg`);
-    try {
-      const r = spawnSync(FFMPEG, [
-        "-hide_banner", "-loglevel", "error",
-        "-ss", time.toFixed(2), "-i", sourcePath,
-        "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", "-y", out,
-      ], { windowsHide: true, timeout: 15000 });
-      if (r.status === 0 && fs.existsSync(out) && fs.statSync(out).size > 0) frames.push(out);
-    } catch {}
+    const out = path.join(dir, `embedded-frame-${Date.now()}-${process.pid}-${i}.jpg`);
+    const found = await extractOneFrame([
+      "-hide_banner", "-loglevel", "error",
+      "-ss", time.toFixed(2), "-i", sourcePath,
+      "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", "-y", out,
+    ], out);
+    if (found) frames.push(found);
   }
   return frames;
 }
 
 function runVisualTags(frames) {
   return new Promise((resolve) => {
-    if (!frames.length) return resolve(null);
+    const scriptPath = pythonScript("visual_tags.py");
+    if (!frames.length || !fs.existsSync(scriptPath)) return resolve(null);
     const child = spawn(PYTHON, [
-      pythonScript("visual_tags.py"),
+      scriptPath,
       "--frames", frames.join(","),
       "--ffmpeg", FFMPEG,
       "--width", "480",
     ], {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
     });
     let out = "";
     let err = "";
-    const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 30000);
+    const timer = setTimeout(() => { killTree(child); }, 30000);
     child.stdout.on("data", (d) => { out += d.toString(); });
     child.stderr.on("data", (d) => { err += d.toString(); });
     child.on("error", () => { clearTimeout(timer); resolve(null); });
@@ -173,7 +221,7 @@ async function generateEmbeddedMeta({ clip, sourceName, language, settings, sour
   let visual = "";
   let visionEngine = null;
   const frames = sourcePath
-    ? extractFrames({ sourcePath, start: clip.start, end: clip.end, count: Number(settings?.metaAgentFrames) || 2, workDir })
+    ? await extractFrames({ sourcePath, start: clip.start, end: clip.end, count: Number(settings?.metaAgentFrames) || 2, workDir })
     : [];
   if (frames.length) {
     const result = await runVisualTags(frames);
@@ -219,4 +267,4 @@ async function generateEmbeddedMeta({ clip, sourceName, language, settings, sour
   };
 }
 
-module.exports = { generateEmbeddedMeta, runVisualTags, extractFrames };
+module.exports = { generateEmbeddedMeta, runVisualTags, extractFrames, pythonScript };

@@ -110,14 +110,41 @@ function killTree(child) {
 
 const STRIP_ANSI = /\u001b\[[0-9;]*m/g;
 
+/**
+ * YouTube'un imza/bot koruması için yt-dlp yerel bir JS çalışma zamanı ister.
+ * Electron'un kendi binary'si (ELECTRON_RUN_AS_NODE=1 ile) veya düz Node binary'si
+ * yerel JS runtime olarak kullanılır; uzaktan kod indirilmez (--remote-components yok).
+ */
+function jsRuntimeArgs(args = []) {
+  if (Array.isArray(args) && args.includes("--js-runtimes")) return [];
+  const raw = String(process.env.KESIT_JS_RUNTIME || "").trim();
+  if (/^(off|0|false|none)$/i.test(raw)) return [];
+  if (raw) {
+    const spec = raw.includes(":") ? raw : (raw === "node" ? `node:${process.execPath}` : raw);
+    return ["--js-runtimes", spec];
+  }
+  return ["--js-runtimes", `node:${process.execPath}`];
+}
+
+function childEnv() {
+  const env = { ...process.env };
+  /* Yalnızca çocuk sürece verilir; ana Electron sürecinin ortamı değiştirilmez. */
+  if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+  else delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+
 function run(args, { onLine, signal, timeoutMs = 0 } = {}) {
   return new Promise((resolve, reject) => {
     if (!isInstalled()) {
-      reject(new Error("yt-dlp kurulu değil."));
+      const err = new Error("yt-dlp kurulu değil.");
+      err.errorCode = "generic";
+      reject(err);
       return;
     }
 
-    const child = spawn(toolPath(), args, { windowsHide: true });
+    const finalArgs = [...jsRuntimeArgs(args), ...args];
+    const child = spawn(toolPath(), finalArgs, { windowsHide: true, env: childEnv() });
     let stdout = "";
     let stderr = "";
     let detachAbort = null;
@@ -164,7 +191,13 @@ function run(args, { onLine, signal, timeoutMs = 0 } = {}) {
         return;
       }
       if (code !== 0) {
-        reject(new Error(stderr.trim().split(/\r?\n/).slice(-8).join("\n") || `yt-dlp hatası (kod ${code})`));
+        const raw = stderr.trim().split(/\r?\n/).slice(-10).join("\n") || `yt-dlp hatası (kod ${code})`;
+        const error = new Error(raw);
+        const cls = classifyError(raw);
+        error.errorCode = cls.code;
+        error.userMessage = cls.message;
+        error.detail = cls.detail || raw.slice(0, 600);
+        reject(error);
         return;
       }
       resolve(stdout);
@@ -185,7 +218,11 @@ function run(args, { onLine, signal, timeoutMs = 0 } = {}) {
         settled = true;
         cleanup();
         killTree(child);
-        reject(new Error(`Zaman aşımı (${Math.round(timeoutMs / 1000)} sn): site yanıt vermedi.`));
+        const error = new Error(`Zaman aşımı (${Math.round(timeoutMs / 1000)} sn): site yanıt vermedi.`);
+        error.errorCode = "timeout";
+        error.userMessage = error.message;
+        error.timedOut = true;
+        reject(error);
       }, timeoutMs);
     }
   });
@@ -244,8 +281,10 @@ async function probe(url, {
     output = await run(args, { signal, timeoutMs });
   } catch (error) {
     if (error?.cancelled || signal?.aborted) throw error;
-    const cls = classifyError(error.message);
+    const cls = toClassified(error);
     const wrapped = new Error(cls.message);
+    wrapped.userMessage = cls.message;
+    if (cls.detail) wrapped.detail = cls.detail;
     wrapped.errorCode = cls.code;
     throw wrapped;
   }
@@ -362,11 +401,21 @@ function platformFor(info, url) {
 }
 
 /* Hata metnini makine okur kod + anlaşılır Türkçe açıklamaya çevirir. */
+/* Alt katman hatasını temiz kullanıcı mesajı (message/userMessage) ve ayrı teknik ayrıntıya (detail) dönüştürür. */
+function toClassified(errorLike, fallbackMessage = "") {
+  const cls = errorLike?.errorCode
+    ? { code: errorLike.errorCode, message: errorLike.userMessage || errorLike.message, detail: errorLike.detail }
+    : classifyError(errorLike?.message || String(errorLike || ""));
+  const message = cls.message || fallbackMessage;
+  const rawDetail = errorLike?.detail || cls.detail || (errorLike?.message && errorLike.message !== message ? String(errorLike.message) : "");
+  return { code: cls.code || "generic", message, detail: rawDetail ? String(rawDetail).slice(0, 600) : undefined };
+}
+
 function classifyError(message) {
   const raw = String(message || "").replace(STRIP_ANSI, "");
   const text = raw.trim();
   const lastLines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-3).join(" ").slice(0, 320);
-  const wrap = (code, trMessage) => ({ code, message: `${trMessage}${lastLines ? `\nTeknik detay: ${lastLines}` : ""}` });
+  const wrap = (code, trMessage) => ({ code, message: trMessage, detail: lastLines || undefined });
 
   if (/widevine|playready|fairplay|drm protected|protected by drm|has_drm|encrypted.*drm/i.test(text)) {
     return wrap("drm", "Bu video DRM şifrelemesiyle korunuyor (Netflix/Widevine vb.). DRM koruması indiricilerle aşılamaz.");
@@ -380,11 +429,20 @@ function classifyError(message) {
   if (/age.?restricted|confirm your age|confirm you're not a bot|sign in to confirm/i.test(text)) {
     return wrap("age_gate", "Site yaş doğrulaması veya bot kontrolü istiyor. Tarayıcı çerezlerini aç (tercihen Firefox/Edge) veya cookies.txt kullan.");
   }
+  if (/status[_ ]?code[:= ]+10231|\b10231\b/.test(text)) {
+    return wrap("tiktok_blocked", "TikTok bu videoyu vermedi (10231). Video bölgeye kısıtlı, gizli veya çerez gerektiriyor olabilir; tarayıcı çerezlerini veya cookies.txt dosyasını aç.");
+  }
   if (/http error 403|\b403\b.*forbidden|forbidden/i.test(text)) {
-    return wrap("forbidden", "Sunucu erişimi reddetti (403). Linkin süresi dolmuş olabilir, çerez gerekebilir veya site Referer başlığı istiyor olabilir.");
+    return wrap("forbidden", "Sunucu erişimi reddetti (403). İmzalı video bağlantısının süresi dolmuş veya site Referer / çerez kontrolü yapıyor olabilir. Ayarlar'dan tarayıcı çerezi, cookies.txt, Referer veya proxy girerek tekrar deneyebilirsin.");
   }
   if (/http error 401|\b401\b.*unauthorized/i.test(text)) {
     return wrap("unauthorized", "Oturum yetkisi reddedildi (401). Geçerli çerez seç veya tarayıcıda yeniden giriş yap.");
+  }
+  if (/http error 429|\b429\b|too many requests/i.test(text)) {
+    return wrap("rate_limit", "Site çok fazla istek nedeniyle geçici olarak sınırladı (HTTP 429). Birkaç dakika bekleyip tekrar dene veya kendi proxy adresini kullan.");
+  }
+  if (/http error 416|\b416\b|requested range not satisfiable/i.test(text)) {
+    return wrap("http_416", "Sunucu video verisinin istenen parçasını vermedi (HTTP 416). Bağlantı süresi dolmuş veya yarım dosya kalmış olabilir; taze bağlantıyla tekrar dene.");
   }
   if (/members-only|subscribers? only|private video|login required|premium.*required|paid content/i.test(text)) {
     return wrap("login_required", "Bu içerik giriş veya ücretli üyelik gerektiriyor. Yalnızca kendi hesabının erişebildiği içerikler çerezle denenebilir; ödeme kilidi aşılamaz.");
@@ -392,8 +450,14 @@ function classifyError(message) {
   if (/not available in your country|geo.?restrict|blocked in your country|unavailable in your region/i.test(text)) {
     return wrap("geo", "Video senin bölgen/ülken için kapalı. Erişim hakkın varsa Gelişmiş ayarlara kendi proxy adresini girebilirsin.");
   }
+  if (/video unavailable|this video is unavailable|content isn'?t available|video is not available/i.test(text)) {
+    return wrap("unavailable", "Video kullanılamıyor (silinmiş, gizliye alınmış veya yayından kaldırılmış olabilir).");
+  }
   if (/http error 404|\b404\b.*not found/i.test(text)) {
     return wrap("not_found", "Video bulunamadı (404). Silinmiş, gizliye alınmış veya linki hatalı olabilir.");
+  }
+  if (/http error 5\d{2}|\b50[234]\b|bad gateway|service unavailable|gateway timeout/i.test(text)) {
+    return wrap("server_error", "Video sunucusunda geçici bir sorun var (HTTP 5xx). Birkaç dakika sonra tekrar dene.");
   }
   if (/requested format is not available|format.*not available/i.test(text)) {
     return wrap("format", "Seçtiğin kalite/format bu videoda mevcut değil. Kaliteyi 'En iyi' yapıp tekrar dene.");
@@ -403,6 +467,9 @@ function classifyError(message) {
   }
   if (/zaman aşımı|timed out|etimedout|timeout/i.test(text)) {
     return wrap("timeout", "Site yanıt vermedi (zaman aşımı). İnternet bağlantısını kontrol et veya proxy gerekip gerekmediğine bak.");
+  }
+  if (/connection reset|econnreset|connection aborted|remote end closed connection|getaddrinfo failed|name or service not known|network is unreachable|temporary failure in name resolution/i.test(text)) {
+    return wrap("network", "Ağ bağlantısı koptu veya siteye ulaşılamadı. İnternet bağlantısını, DNS'i veya proxy ayarını kontrol et.");
   }
   const short = text && text.length <= 360 ? text : lastLines;
   return { code: "generic", message: short || "Video indirilemedi (bilinmeyen hata)." };
@@ -437,10 +504,58 @@ function pickDownloaded(workDir, stdout) {
  * Canlı yayından anlık olarak N saniyelik bir bölüm kaydeder.
  * Yayın sürdükçe klipler bu kaydın içinden çıkarılır.
  */
-async function record(url, workDir, { seconds = 180, cookiesFromBrowser, onProgress, onLine, signal } = {}) {
+const FAST_FAIL_CODES = new Set([
+  "drm", "unsupported_url", "login_required", "geo",
+  "cookie_decrypt", "not_found", "unavailable",
+]);
+
+function errorCodeOf(error) {
+  if (!error) return "generic";
+  if (error.errorCode) return error.errorCode;
+  return classifyError(error.message || String(error)).code;
+}
+
+function cleanPartials(workDir) {
+  let names = [];
+  try { names = fs.readdirSync(workDir); } catch { return; }
+  for (const name of names) {
+    if (!name.startsWith("kaynak") && !name.endsWith(".part") && !name.endsWith(".ytdl")) continue;
+    try { fs.rmSync(path.join(workDir, name), { force: true }); } catch { /* kilitli dosya kalabilir */ }
+  }
+}
+
+function originReferer(url) {
+  try {
+    const u = new URL(String(url || ""));
+    if (u.protocol === "http:" || u.protocol === "https:") return `${u.origin}/`;
+  } catch { /* geçersiz URL */ }
+  return "";
+}
+
+function isYoutubeUrl(url) {
+  const host = hostOf(url);
+  return host === "youtube.com" || host.endsWith(".youtube.com")
+    || host === "youtu.be" || host.endsWith(".youtu.be")
+    || host === "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com");
+}
+
+async function record(url, workDir, {
+  seconds = 180,
+  cookiesFromBrowser,
+  cookiesFile,
+  proxy,
+  referer,
+  onProgress,
+  onLine,
+  signal,
+  timeoutMs = 0,
+  _run,
+} = {}) {
+  const runFn = _run || run;
   fs.mkdirSync(workDir, { recursive: true });
   const template = path.join(workDir, "kaynak.%(ext)s");
   const total = Math.max(15, Math.round(Number(seconds) || 180));
+  const recordTimeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : Math.max(300, total + 240) * 1000;
   let highWater = -1;
 
   const report = (fraction) => {
@@ -451,15 +566,17 @@ async function record(url, workDir, { seconds = 180, cookiesFromBrowser, onProgr
   };
 
   const attempt = (section, format, merge) =>
-    run(
+    runFn(
       [
         "-f",
         format,
         ...(merge ? ["--merge-output-format", "mp4"] : []),
+        ...ffmpegLocationArgs(),
         "--no-playlist",
         "--no-warnings",
         "--newline",
-        ...cookieArgs(cookiesFromBrowser),
+        "--socket-timeout", "20",
+        ...authArgs({ cookiesFromBrowser, cookiesFile, proxy, referer }),
         "--download-sections",
         section,
         "--print",
@@ -470,6 +587,7 @@ async function record(url, workDir, { seconds = 180, cookiesFromBrowser, onProgr
       ],
       {
         signal,
+        timeoutMs: recordTimeout,
         onLine: (line) => {
           const ffmpegTime = /\btime=(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?)/.exec(line);
           if (ffmpegTime) report(clockSeconds(ffmpegTime[1]) / total);
@@ -484,7 +602,7 @@ async function record(url, workDir, { seconds = 180, cookiesFromBrowser, onProgr
   const attempts = [
     [`*-${total}`, LIVE_FORMAT, true],
     [`*0-${total}`, LIVE_FORMAT, true],
-    [`*0-${total}`, "b/best", false],
+    [`*0-${total}`, "b[height<=1080]/b", false],
   ];
 
   let stdout = null;
@@ -497,40 +615,37 @@ async function record(url, workDir, { seconds = 180, cookiesFromBrowser, onProgr
   try {
     for (let index = 0; index < attempts.length && !stdout; index += 1) {
       const [section, format, merge] = attempts[index];
+      cleanPartials(workDir);
       try {
         stdout = await attempt(section, format, merge);
       } catch (error) {
-        if (signal?.aborted || error.cancelled) throw error;
+        if (signal?.aborted || error.cancelled) {
+          const cancel = new Error("İptal edildi");
+          cancel.cancelled = true;
+          throw cancel;
+        }
         lastError = error;
+        if (FAST_FAIL_CODES.has(errorCodeOf(error))) break;
         if (onLine) {
           onLine(index === 0 && attempts.length > 1
             ? `Son ${total} saniye alınamadı, yayının başından kaydediliyor: ${error.message.split(/\r?\n/)[0]}`
             : `Canlı kayıt tekrar deneniyor: ${error.message.split(/\r?\n/)[0]}`);
         }
         /* yarım kalan dosya sonraki denemeyi kilitlemesin */
-        for (const name of fs.readdirSync(workDir)) {
-          if (name.startsWith("kaynak.")) {
-            try {
-              fs.rmSync(path.join(workDir, name), { force: true });
-            } catch {
-              /* kilitliyse yine de devam et */
-            }
-          }
-        }
+        cleanPartials(workDir);
       }
     }
   } finally {
     clearInterval(ticker);
   }
   if (!stdout) {
-    const detail = (lastError?.message || "")
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .pop();
-    throw new Error(friendlyError(
-      `Canlı yayın kaydedilemedi. Yayın sürüyor mu ve bağlantı herkese açık mı?${detail ? ` (${detail.slice(0, 160)})` : ""}`
-    ));
+    const cls = toClassified(lastError, "Canlı yayın kaydedilemedi. Yayın sürüyor mu ve bağlantı herkese açık mı?");
+    const err = new Error(cls.message);
+    err.userMessage = cls.message;
+    if (cls.detail) err.detail = cls.detail;
+    err.errorCode = cls.code;
+    err.stage = "record";
+    throw err;
   }
 
   const file = pickDownloaded(workDir, stdout);
@@ -541,13 +656,25 @@ async function record(url, workDir, { seconds = 180, cookiesFromBrowser, onProgr
   const trimmed = path.join(workDir, "kaynak-kirpik.mp4");
   const ffmpeg = process.env.KESIT_FFMPEG || (require("./media").FFMPEG) || "ffmpeg";
   await new Promise((resolve) => {
+    if (signal?.aborted) { resolve(); return; }
     const child = spawn(
       ffmpeg,
       ["-hide_banner", "-loglevel", "error", "-y", "-i", file, "-t", String(total), "-c", "copy", "-movflags", "+faststart", trimmed],
       { windowsHide: true }
     );
-    child.on("error", () => resolve());
-    child.on("close", (code) => resolve(code === 0 ? undefined : undefined));
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    };
+    const onAbort = () => { killTree(child); finish(); };
+    const timer = setTimeout(() => { killTree(child); finish(); }, 120000);
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    child.on("error", finish);
+    child.on("close", finish);
   });
 
   if (fs.existsSync(trimmed) && fs.statSync(trimmed).size > 1024 * 100) {
@@ -561,50 +688,179 @@ async function record(url, workDir, { seconds = 180, cookiesFromBrowser, onProgr
   return file;
 }
 
-async function download(url, workDir, { cookiesFromBrowser, onProgress, onLine, signal } = {}) {
+async function download(url, workDir, opts = {}) {
+  const {
+    cookiesFromBrowser,
+    cookiesFile,
+    proxy,
+    referer,
+    onProgress,
+    onLine,
+    signal,
+    maxHeight = 1080,
+    timeoutMs = 30 * 60 * 1000,
+    _run,
+    _probe,
+    _ffmpegArgs,
+  } = opts || {};
+  const runFn = _run || run;
+  const probeFn = _probe || probe;
+  const ffArgs = Array.isArray(_ffmpegArgs) ? _ffmpegArgs : ffmpegLocationArgs();
   fs.mkdirSync(workDir, { recursive: true });
   const template = path.join(workDir, "kaynak.%(ext)s");
+  const h = Math.max(144, Number(maxHeight) || 1080);
 
-  let lastPercent = -1;
-  let stdout;
-  try {
-    stdout = await run(
-      [
-        "-f",
-        "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[height<=1080]/b",
-        "--merge-output-format",
-        "mp4",
-        "--no-playlist",
-        "--no-warnings",
-        "--newline",
-        ...cookieArgs(cookiesFromBrowser),
-        "--print",
-        "after_move:filepath",
-        "-o",
-        template,
-        url,
-      ],
-      {
-        signal,
-        onLine: (line) => {
-          const match = /\[download\]\s+([\d.]+)%/.exec(line);
-          if (match && onProgress) {
-            const percent = Number(match[1]);
-            if (Number.isFinite(percent) && Math.abs(percent - lastPercent) >= 1) {
-              lastPercent = percent;
-              onProgress(percent / 100);
-            }
-          }
-          if (onLine) onLine(line);
-        },
+  const common = [
+    "--no-playlist",
+    "--no-warnings",
+    "--no-color",
+    "--newline",
+    "--continue",
+    "--windows-filenames",
+    "--socket-timeout", "20",
+    "--retries", "2",
+    ...ffArgs,
+  ];
+  const tail = ["--print", "after_move:filepath", "-o", template, url];
+
+  const fmtH264 = [
+    `bv*[height<=${h}][vcodec^=avc1]+ba[acodec^=mp4a]`,
+    `bv*[height<=${h}][ext=mp4]+ba[ext=m4a]`,
+    `b[height<=${h}][ext=mp4]`,
+    `b[height<=${h}]`,
+    "b",
+  ].join("/");
+  const fmtGeneral = `bv*[height<=${h}]+ba/b[height<=${h}]/b`;
+  const fmtProgressive = `b[height<=${h}]/b[height<=720]/b`;
+
+  const makeAttempt = (label, format, { merge = true, extra = [], ref = null, auth = null } = {}) => ({
+    label,
+    format,
+    buildArgs: () => [
+      "-f", format,
+      ...(merge ? ["--merge-output-format", "mp4"] : []),
+      ...common,
+      ...extra,
+      ...(auth || authArgs({ cookiesFromBrowser, cookiesFile, proxy, referer: ref !== null ? ref : referer })),
+      ...tail,
+    ],
+  });
+
+  const attempts = [
+    makeAttempt("H.264/AAC 1080p ve altı", fmtH264),
+  ];
+  if (isYoutubeUrl(url)) {
+    attempts.push(makeAttempt("YouTube alternatif oynatıcı (mweb)", fmtGeneral, {
+      extra: ["--extractor-args", "youtube:player_client=mweb"],
+    }));
+  }
+  attempts.push(makeAttempt("Birleştirmesiz (progressive) format", fmtProgressive, { merge: false }));
+
+  let highWater = 0;
+  const report = (fraction) => {
+    const safe = Math.max(0, Math.min(1, Number(fraction) || 0));
+    if (safe <= highWater) return;
+    highWater = safe;
+    onProgress?.(safe);
+  };
+
+  let stdout = null;
+  let lastError = null;
+
+  for (let index = 0; index < attempts.length && !stdout; index += 1) {
+    if (signal?.aborted) {
+      const cancel = new Error("İptal edildi");
+      cancel.cancelled = true;
+      throw cancel;
+    }
+
+    /* Deneme 2'den itibaren önce imzalı URL'yi taze probe ile yenile + Referer fallback dene. */
+    const candidate = attempts[index];
+    cleanPartials(workDir);
+
+    const execAttempt = (item) => runFn(item.buildArgs(), {
+      signal,
+      timeoutMs,
+      onLine: (line) => {
+        const match = /\[download\]\s+([\d.]+)%/.exec(line);
+        if (match) report(Number(match[1]) / 100);
+        if (/\[Merger\]|Merging formats/i.test(line)) report(0.99);
+        if (onLine) onLine(line);
+      },
+    });
+
+    try {
+      stdout = await execAttempt(candidate);
+    } catch (error) {
+      if (signal?.aborted || error?.cancelled) {
+        const cancel = new Error("İptal edildi");
+        cancel.cancelled = true;
+        throw cancel;
       }
-    );
-  } catch (error) {
-    if (signal?.aborted || error.cancelled) throw error;
-    throw new Error(friendlyError(error.message));
+      lastError = error;
+      const code = errorCodeOf(error);
+      if (onLine) {
+        onLine(`İndirme denemesi başarısız (${candidate.label}): ${(error.userMessage || error.message || "").split(/\r?\n/)[0]}`);
+      }
+      if (FAST_FAIL_CODES.has(code)) break;
+
+      /* İlk 403 / format / imza hatasında bir kez taze probe + Referer ile tekrar dene. */
+      if (index === 0 && (code === "forbidden" || code === "http_416" || code === "format" || code === "generic")) {
+        let probeFailed = null;
+        let freshRef = null;
+        try {
+          await probeFn(url, { cookiesFromBrowser, cookiesFile, proxy, referer, signal, timeoutMs: 60000 });
+          freshRef = referer || originReferer(url);
+        } catch (probeErr) {
+          if (signal?.aborted || probeErr?.cancelled) {
+            const cancel = new Error("İptal edildi");
+            cancel.cancelled = true;
+            throw cancel;
+          }
+          probeFailed = probeErr;
+        }
+        if (probeFailed && FAST_FAIL_CODES.has(errorCodeOf(probeFailed))) {
+          lastError = probeFailed;
+          break;
+        }
+        cleanPartials(workDir);
+        const refreshed = makeAttempt("Taze bağlantı + Referer doğrulaması", fmtGeneral, { ref: freshRef || referer || originReferer(url) });
+        try {
+          stdout = await execAttempt(refreshed);
+        } catch (error2) {
+          if (signal?.aborted || error2?.cancelled) {
+            const cancel = new Error("İptal edildi");
+            cancel.cancelled = true;
+            throw cancel;
+          }
+          lastError = error2;
+          if (onLine) {
+            onLine(`Taze bağlantı denemesi başarısız: ${(error2.userMessage || error2.message || "").split(/\r?\n/)[0]}`);
+          }
+          if (FAST_FAIL_CODES.has(errorCodeOf(error2))) break;
+        }
+      }
+    }
   }
 
-  return pickDownloaded(workDir, stdout);
+  if (!stdout) {
+    const cls = toClassified(lastError, "Video indirilemedi (bilinmeyen hata).");
+    const err = new Error(cls.message);
+    err.userMessage = cls.message;
+    if (cls.detail) err.detail = cls.detail;
+    err.errorCode = cls.code;
+    err.stage = "download";
+    throw err;
+  }
+
+  try {
+    return pickDownloaded(workDir, stdout);
+  } catch (error) {
+    const err = new Error(error.message || "İndirilen video dosyası bulunamadı.");
+    err.errorCode = "generic";
+    err.stage = "download";
+    throw err;
+  }
 }
 
 module.exports = {
@@ -618,6 +874,8 @@ module.exports = {
   version,
   authArgs,
   ffmpegLocationArgs,
+  jsRuntimeArgs,
+  childEnv,
   classifyError,
   friendlyError,
   COOKIE_BROWSERS,

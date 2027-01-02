@@ -13,6 +13,15 @@ import sys
 import traceback
 import wave
 
+# Windows konsol kod sayfasina (cp1254 vb.) bagimli kalmadan UTF-8 ciktisi
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if _stream is not None and hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+
 
 def emit(payload):
     print(json.dumps(payload, ensure_ascii=False), flush=True)

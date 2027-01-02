@@ -109,6 +109,9 @@ const DEFAULT_SETTINGS = {
   watchEnabled: true,
   watchInterval: 300,
   cookiesFromBrowser: "none",
+  cookiesFile: "",
+  proxy: "",
+  referer: "",
   updateRepo: "",
   onboardingDone: false,
 };
@@ -145,6 +148,19 @@ function readSettings() {
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
+}
+
+/* Ana sayfa, probe, canlı kayıt ve izleme için ortak çerez/proxy/Referer seti.
+   Ayarlar boşsa Tam Video İndir'de kaydedilmiş cookies.txt/proxy/Referer'a düşer. */
+function downloadAuthFromSettings(base = readSettings()) {
+  let dlPrefs = {};
+  try { dlPrefs = getDownloader().getState().prefs || {}; } catch { /* henüz hazır değil */ }
+  return {
+    cookiesFromBrowser: base.cookiesFromBrowser || dlPrefs.cookiesFromBrowser || "none",
+    cookiesFile: String(base.cookiesFile || dlPrefs.cookiesFile || "").trim(),
+    proxy: String(base.proxy || dlPrefs.proxy || "").trim(),
+    referer: String(base.referer || dlPrefs.referer || "").trim(),
+  };
 }
 
 function writeSettings(next) {
@@ -391,7 +407,7 @@ ipcMain.handle("link:probe", async (_e, url) => {
   const yt = require("./lib/ytdlp");
   if (!yt.isInstalled()) return { ok: false, needsInstall: true };
   try {
-    const info = await yt.probe(url, { cookiesFromBrowser: readSettings().cookiesFromBrowser });
+    const info = await yt.probe(url, downloadAuthFromSettings());
     return { ok: true, info };
   } catch (error) {
     return { ok: false, message: error.message };
@@ -1577,6 +1593,8 @@ function startRun(payload, origin = "manual") {
   if (lastRun && lastRun.running) {
     return { ok: false, message: "Zaten çalışan bir iş var. Önce durdurun." };
   }
+  const currentSettings = readSettings();
+  const runSettings = { ...currentSettings, ...downloadAuthFromSettings(currentSettings) };
   const emit = (event) => {
     if (event.type === "done") {
       addToLibrary({
@@ -1597,14 +1615,18 @@ function startRun(payload, origin = "manual") {
       win.webContents.send("pipeline:event", { ...event, origin });
     }
   };
-  lastRun = startPipeline({
+  let runRef = null;
+  runRef = startPipeline({
     payload: payload || {},
-    settings: readSettings(),
+    settings: runSettings,
     emit,
     onFinish: () => {
-      if (lastRun) lastRun.running = false;
+      /* Yalnız bu işe ait bayrağı temizle; hızlı yeniden denemede yeni işi etkilemesin. */
+      if (runRef) runRef.running = false;
+      if (lastRun && lastRun === runRef) lastRun.running = false;
     },
   });
+  lastRun = runRef;
   return { ok: true };
 }
 
@@ -1633,7 +1655,7 @@ ipcMain.handle("watch:add", async (_e, input) => {
   let info = null;
   let probeError = "";
   try {
-    info = await ytdlp.probe(url, { cookiesFromBrowser: settings.cookiesFromBrowser });
+    info = await ytdlp.probe(url, downloadAuthFromSettings(settings));
   } catch (error) {
     probeError = String(error.message || error).split(/\r?\n/)[0].slice(0, 200);
   }
@@ -2037,6 +2059,8 @@ ipcMain.handle("campaigns:start", async (_e, payload) => {
   }, "campaign");
 });
 
+const modelInstallRunning = new Set();
+
 ipcMain.handle("model:install", async (_e, model) => {
   const { spawn } = require("node:child_process");
   const { resolvePython } = require("./lib/python");
@@ -2047,23 +2071,49 @@ ipcMain.handle("model:install", async (_e, model) => {
   const res = app.isPackaged
     ? process.resourcesPath || path.join(path.dirname(app.getPath("exe")), "resources")
     : path.join(__dirname, "..");
-  const modelsDir = path.join(res, "models");
+  /* Kalıcı konum: portable EXE'nin geçici resourcesPath'i kapanınca silinir, buraya kurulmaz. */
+  const modelsDir = path.join(app.getPath("userData"), "models");
   const pythonDir = app.isPackaged ? path.join(res, "python") : path.join(__dirname, "..", "python");
   const script = path.join(pythonDir, "download_model.py");
-  const send = (event) => { if (win && !win.isDestroyed()) win.webContents.send("tool:event", event); };
+  const send = (event) => {
+    if (win && !win.isDestroyed()) win.webContents.send("tool:event", { scope: "model", model: name, ...event });
+  };
+  if (modelInstallRunning.has(name)) {
+    return { ok: false, message: `${name} modeli zaten indiriliyor.` };
+  }
+  modelInstallRunning.add(name);
   fs.mkdirSync(modelsDir, { recursive: true });
   return new Promise((resolve) => {
     let child;
+    let settled = false;
+    let timer = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      modelInstallRunning.delete(name);
+      resolve(result);
+    };
     try {
       child = spawn(resolvePython(), ["-u", script, "--model", name, "--out", modelsDir], {
         windowsHide: true,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: "utf-8",
+          PYTHONUTF8: "1",
+          KESIT_USER_MODELS_DIR: modelsDir,
+          KESIT_MODELS_DIR: path.join(res, "models"),
+        },
       });
     } catch (error) {
-      resolve({ ok: false, message: error.message || String(error) });
+      const message = error.message || String(error);
+      send({ type: "error", message });
+      finish({ ok: false, message });
       return;
     }
     let buffer = "";
+    let lastMessage = "";
+    let errorSent = false;
     child.stdout?.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
       const lines = buffer.split(/\r?\n/);
@@ -2073,19 +2123,42 @@ ipcMain.handle("model:install", async (_e, model) => {
         if (!text) continue;
         let payload;
         try { payload = JSON.parse(text); } catch { payload = { type: "status", message: text }; }
-        if (payload.type === "error") payload = { ...payload, type: "model-error" };
-        send(payload);
+        if (payload.message) lastMessage = String(payload.message);
+        if (payload.type === "error") {
+          errorSent = true;
+          send({ type: "error", message: lastMessage });
+        } else if (payload.type === "status" || payload.type === "progress") {
+          send({ type: "status", percent: payload.percent, message: payload.message });
+        }
       }
     });
-    child.stderr?.on("data", (chunk) => send({ type: "status", message: chunk.toString("utf8").trim().slice(0, 200) }));
-    child.on("error", (error) => resolve({ ok: false, message: error.message || String(error) }));
+    child.stderr?.on("data", (chunk) => {
+      const msg = chunk.toString("utf8").trim().slice(0, 200);
+      if (msg) { lastMessage = msg; send({ type: "status", message: msg }); }
+    });
+    timer = setTimeout(() => {
+      const message = `${name} modeli indirmesi 45 dakika içinde tamamlanamadı; işlem durduruldu.`;
+      try {
+        const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+        killer.on("error", () => { try { child.kill("SIGKILL"); } catch {} });
+      } catch { try { child.kill("SIGKILL"); } catch {} }
+      if (!errorSent) send({ type: "error", message });
+      finish({ ok: false, message });
+    }, 45 * 60 * 1000);
+    child.on("error", (error) => {
+      const message = error.message || String(error);
+      if (!errorSent) { errorSent = true; send({ type: "error", message }); }
+      finish({ ok: false, message });
+    });
     child.on("close", (code) => {
+      if (settled) return;
       if (code === 0) {
-        send({ type: "done", model: name });
-        resolve({ ok: true, model: name });
+        send({ type: "done", message: lastMessage || `${name} modeli hazır.` });
+        finish({ ok: true, model: name, message: lastMessage || `${name} modeli hazır.` });
       } else {
-        send({ type: "model-error", message: `${name} modeli indirilemedi (kod ${code}).` });
-        resolve({ ok: false, message: `${name} modeli indirilemedi.` });
+        const message = lastMessage || `${name} modeli indirilemedi (kod ${code}).`;
+        if (!errorSent) send({ type: "error", message });
+        finish({ ok: false, message });
       }
     });
   });
@@ -2121,13 +2194,41 @@ ipcMain.handle("env:check", async () => {
   const res = app.isPackaged
     ? process.resourcesPath || path.join(path.dirname(app.getPath("exe")), "resources")
     : path.join(__dirname, "..");
-  const modelFile = path.join(res, "models", "whisper-small", "model.bin");
-  const modelOk = fs.existsSync(modelFile);
+  const userModelsDir = path.join(app.getPath("userData"), "models");
+  const hasModelBin = (dir) => {
+    try { return fs.existsSync(dir) && fs.statSync(dir).size > 1024 * 1024; } catch { return false; }
+  };
+  const hfCacheHasModel = (repos) => {
+    const cacheRoots = [
+      process.env.HF_HUB_CACHE,
+      process.env.HUGGINGFACE_HUB_CACHE,
+      path.join(app.getPath("home"), ".cache", "huggingface", "hub"),
+    ].filter(Boolean);
+    for (const root of cacheRoots) {
+      for (const repo of repos) {
+        const snaps = path.join(root, `models--${repo.replace(/\//g, "--")}`, "snapshots");
+        try {
+          for (const entry of fs.readdirSync(snaps)) {
+            if (hasModelBin(path.join(snaps, entry, "model.bin"))) return true;
+          }
+        } catch { /* yok */ }
+      }
+    }
+    return false;
+  };
   const modelAvailability = {};
   for (const name of ["small", "medium", "large-v3-turbo", "large-v3"]) {
-    modelAvailability[name] = fs.existsSync(path.join(res, "models", `whisper-${name}`, "model.bin"))
-      || fs.existsSync(path.join(res, "models", name, "model.bin"));
+    const repos = name === "large-v3-turbo"
+      ? ["mobiuslabsgmbh/faster-whisper-large-v3-turbo", "deepdml/faster-whisper-large-v3-turbo-ct2"]
+      : [`Systran/faster-whisper-${name}`];
+    modelAvailability[name] = [
+      path.join(userModelsDir, `whisper-${name}`, "model.bin"),
+      path.join(userModelsDir, name, "model.bin"),
+      path.join(res, "models", `whisper-${name}`, "model.bin"),
+      path.join(res, "models", name, "model.bin"),
+    ].some(hasModelBin) || hfCacheHasModel(repos);
   }
+  const modelOk = Object.values(modelAvailability).some(Boolean);
   const pythonOk = pyFf.ok && pyCv.ok;
 
   const missing = [
@@ -2146,6 +2247,7 @@ ipcMain.handle("env:check", async () => {
     },
     ffmpeg: { ok: ff.ok, detail: ff.ok ? (ff.out.split("\n")[0] || "hazır") : (ff.err || ff.error || "bulunamadı").slice(0, 300) },
     models: modelAvailability,
+    modelsDir: userModelsDir,
   };
 
 });
@@ -2158,7 +2260,7 @@ app.whenReady().then(() => {
   registerMediaProtocol();
   createWindow();
   watcher.start({
-    getSettings: readSettings,
+    getSettings: () => ({ ...readSettings(), ...downloadAuthFromSettings() }),
     emit: (event) => {
       if (win && !win.isDestroyed()) win.webContents.send("watch:event", event);
     },
